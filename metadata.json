@@ -1,0 +1,8 @@
+{
+  "name": "KisanConnect",
+  "description": "India's Agriculture Market, Connected. Track mandi prices, compare markets, discover agricultural products and connect farmers with buyers directly.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

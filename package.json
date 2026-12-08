@@ -1,0 +1,27 @@
+{
+  "name": "kisanconnect",
+  "version": "1.0.0",
+  "description": "India's Agriculture Market, Connected.",
+  "scripts": {
+    "install:all": "(cd backend && npm install) && (cd frontend && npm install)",
+    "dev:backend": "cd backend && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} SERVE_FRONTEND=true npm run dev",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev": "cd backend && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} SERVE_FRONTEND=true npm run dev",
+    "build": "(cd backend && npx prisma generate && npm run build) && (cd frontend && npm run build)",
+    "start": "cd backend && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} SERVE_FRONTEND=true npm start",
+    "setup": "npm run install:all && npm run db:setup",
+    "db:setup": "cd backend && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} npm run db:generate && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} npm run db:push && DATABASE_URL=${DATABASE_URL:-file:/tmp/kisanconnect-dev.db} npm run db:seed",
+    "vercel-build": "node scripts/vercel-build.mjs",
+    "test": "(cd backend && npm test) && (cd frontend && npm test)",
+    "e2e": "cd backend && npm run e2e",
+    "lint": "(cd backend && npm run lint) && (cd frontend && npm run lint)",
+    "typecheck": "(cd backend && npm run typecheck) && (cd frontend && npx tsc --noEmit)"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "@types/google.maps": "^3.67.1",
+    "@vis.gl/react-google-maps": "^1.10.2"
+  }
+}
