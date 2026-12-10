@@ -14,6 +14,16 @@ Batches still lock lazily on read in option B (the lock check runs when orders/o
 
 ## 2. The database (the part that usually breaks)
 
+**Vercel + Neon configuration:** The active local schema remains SQLite for local development. The Vercel build detects a PostgreSQL `DATABASE_URL` and generates Prisma Client from `backend/prisma/postgres/schema.prisma`, which reads the pooled `DATABASE_URL` and direct `DIRECT_URL`. Keep both variables configured in Vercel. The Neon schema must be initialized once against the target database using:
+
+```bash
+cd backend
+npx prisma db push --schema=prisma/postgres/schema.prisma
+```
+
+Run this only after confirming the target Neon database is the intended empty/new database or after reviewing any proposed changes. Do not use `--accept-data-loss` against production.
+
+
 **SQLite is a file. Vercel's filesystem is read-only/ephemeral, so a file database will lose writes or fail.** Do not rely on it in production. Either:
 
 * **Move to Postgres** (Neon, Supabase, Railway, Render), or
