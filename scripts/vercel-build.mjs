@@ -17,11 +17,17 @@ function run(command, cwd, env = process.env) {
   });
 }
 
-run('npm run db:generate --prefix backend', rootDir);
-
 const dbUrl = (process.env.DATABASE_URL ?? '').trim();
 const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const isPostgres = dbUrl.startsWith('postgres://') || dbUrl.startsWith('postgresql://');
+
+// Generate the Prisma client for the database configured in this deployment.
+// Keep SQLite as the local/default schema; Vercel with Neon uses the PostgreSQL schema.
+if (isPostgres) {
+  run('npx prisma generate --schema=prisma/postgres/schema.prisma', backendDir);
+} else {
+  run('npm run db:generate --prefix backend', rootDir);
+}
 
 if (isVercel && !isPostgres) {
   for (const suffix of ['', '-journal', '-wal', '-shm']) {
