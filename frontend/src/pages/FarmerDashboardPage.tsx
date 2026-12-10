@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Package, ShoppingCart, TrendingUp, Bell } from 'lucide-react';
+import { Plus, Package, ShoppingCart, TrendingUp, Bell, Truck } from 'lucide-react';
 import apiClient, { apiError } from '../api/client';
 import { marketplaceApi } from '../api/marketplace';
 import { useAuth } from '../hooks/useAuth';
@@ -69,19 +69,25 @@ export default function FarmerDashboardPage() {
 
   return (
     <div className="page-container">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="section-heading">Farmer Dashboard</h1>
           <p className="text-sm text-[#525252]">Account: {stripDemoTag(user?.name)}</p>
         </div>
-        <button onClick={() => { setShowProductForm(!showProductForm); setSubmitError(null); }} className="btn-primary">
-          <Plus className="w-4 h-4" />
-          {showProductForm ? 'Cancel' : 'List Produce'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/rider" className="btn-secondary text-sm inline-flex items-center gap-1.5">
+            <Truck className="w-4 h-4 text-green-700" />
+            <span>Self-Delivery & OTP</span>
+          </Link>
+          <button onClick={() => { setShowProductForm(!showProductForm); setSubmitError(null); }} className="btn-primary text-sm">
+            <Plus className="w-4 h-4" />
+            {showProductForm ? 'Cancel' : 'List Produce'}
+          </button>
+        </div>
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
         {[
           { label: 'Active Listings', value: stats?.activeProducts ?? 0, icon: Package, accent: true },
           { label: 'Pending Orders', value: stats?.pendingOrders ?? 0, icon: ShoppingCart, accent: false },
@@ -179,7 +185,7 @@ export default function FarmerDashboardPage() {
         <p className="text-sm text-[#525252] mb-3">
           Compare mandi prices before deciding where to sell your produce.
         </p>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <Link to="/mandi-prices" className="btn-primary text-sm">Mandi Prices</Link>
           <Link to="/mandi-compare" className="btn-secondary text-sm">Compare Markets</Link>
         </div>

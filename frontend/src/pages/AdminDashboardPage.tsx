@@ -84,7 +84,7 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
+      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
         {[
           { label: 'Users', value: stats?.users ?? 0, icon: Users, accent: false },
           { label: 'Markets', value: stats?.markets ?? 0, icon: Building2, accent: true },
@@ -169,12 +169,12 @@ export default function AdminDashboardPage() {
           <h2 className="font-semibold mb-4">Recent Users</h2>
           <div className="space-y-2">
             {users.map((u) => (
-              <div key={u.id} className="flex items-center justify-between py-2 border-b border-gray-100 last:border-0">
-                <div>
-                  <p className="text-sm font-medium text-gray-900">{stripDemoTag(u.name)}</p>
-                  <p className="text-xs text-gray-500">{u.email}</p>
+              <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-gray-100 last:border-0">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-gray-900 truncate">{stripDemoTag(u.name)}</p>
+                  <p className="text-xs text-gray-500 truncate">{u.email}</p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <span className={`badge ${u.role === 'FARMER' ? 'badge-green' : u.role === 'BUYER' ? 'badge-amber' : 'badge-blue'}`}>
                     {u.role}
                   </span>
@@ -225,14 +225,14 @@ export default function AdminDashboardPage() {
             <ul className="space-y-2">
               {overview.batches.map((b) => (
                 <li key={b.id} className="text-xs border-b border-gray-100 pb-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span>
                       <span className="font-medium">{b.commodity?.name}</span> · {stripDemoTag(b.farmer?.name)} · {b.totalKg}/{b.minKg} kg · {b._count?.orders ?? 0} orders
                       <span className="block text-gray-400">
                         cutoff {shortDate(b.cutoffAt)} · transport {rupeesFromPaise(b.transportTotalPaise)} · {b.trucks ?? '—'} truck(s)
                       </span>
                     </span>
-                    <span className="flex items-center gap-1.5 flex-shrink-0">
+                    <span className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
                       <span className="badge badge-blue">{b.status}</span>
                       {b.status === 'OPEN' && <button className="btn-secondary text-xs" onClick={() => batchAction(() => adminApi.lockBatch(b.id))}>Lock now</button>}
                       {b.status === 'LOCKED' && <button className="btn-secondary text-xs" onClick={() => batchAction(() => adminApi.setBatchStatus(b.id, 'DISPATCHED'))}>Mark dispatched</button>}
@@ -247,16 +247,6 @@ export default function AdminDashboardPage() {
       )}
 
       <div className="mt-6"><OrdersPanel title="All orders (admin can mark READY orders completed)" onChanged={load} /></div>
-
-      {/* Data sync operations note */}
-      <div className="mt-6 card p-5 bg-[#F8F9F7]">
-        <h3 className="font-medium text-[#171717] mb-2">Sync Configuration</h3>
-        <ol className="text-sm text-[#525252] space-y-1 list-decimal list-inside">
-          <li>Provision <code className="bg-white border border-[#171717]/[0.08] px-1 rounded text-xs">DATA_GOV_API_KEY</code> in server environment variables to enable live AGMARKNET updates.</li>
-          <li>Use &ldquo;Trigger Sync Now&rdquo; to ingest fresh wholesale price records across active APMC markets.</li>
-          <li>Scheduled market sync runs every {import.meta.env.VITE_SYNC_INTERVAL ?? 6} hours when configured.</li>
-        </ol>
-      </div>
     </div>
   );
 }

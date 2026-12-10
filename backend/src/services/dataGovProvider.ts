@@ -3,16 +3,29 @@ import axios from 'axios';
 const DATA_GOV_BASE_URL = 'https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070';
 
 export interface DataGovRecord {
-  State: string;
-  District: string;
-  Market: string;
-  Commodity: string;
-  Variety: string;
-  Grade: string;
-  Arrival_Date: string;
-  'Min_x0020_Price': string;
-  'Max_x0020_Price': string;
-  'Modal_x0020_Price': string;
+  State?: string;
+  state?: string;
+  District?: string;
+  district?: string;
+  Market?: string;
+  market?: string;
+  Commodity?: string;
+  commodity?: string;
+  Variety?: string;
+  variety?: string;
+  Grade?: string;
+  grade?: string;
+  Arrival_Date?: string;
+  arrival_date?: string;
+  'Min_x0020_Price'?: string;
+  Min_Price?: string;
+  min_price?: string;
+  'Max_x0020_Price'?: string;
+  Max_Price?: string;
+  max_price?: string;
+  'Modal_x0020_Price'?: string;
+  Modal_Price?: string;
+  modal_price?: string;
 }
 
 export interface DataGovResponse {
@@ -36,21 +49,27 @@ export interface FetchOptions {
 export class DataGovProvider {
   private apiKey: string | null;
 
-  constructor() {
-    this.apiKey = process.env.DATA_GOV_API_KEY || null;
+  constructor(apiKey?: string | null) {
+    this.apiKey = apiKey ?? process.env.DATA_GOV_API_KEY ?? process.env.AGMARKNET_API_KEY ?? null;
+  }
+
+  private resolveKey(): string | null {
+    const key = (this.apiKey || process.env.DATA_GOV_API_KEY || process.env.AGMARKNET_API_KEY || '').trim();
+    return key.length > 0 ? key : null;
   }
 
   isConfigured(): boolean {
-    return !!this.apiKey && this.apiKey.trim().length > 0;
+    return this.resolveKey() !== null;
   }
 
   async fetchPrices(options: FetchOptions = {}): Promise<DataGovResponse> {
-    if (!this.isConfigured()) {
+    const key = this.resolveKey();
+    if (!key) {
       throw new Error('DATA_GOV_API_KEY is not configured');
     }
 
     const params: Record<string, string | number> = {
-      'api-key': this.apiKey!,
+      'api-key': key,
       format: 'json',
       limit: options.limit ?? 500,
       offset: options.offset ?? 0,

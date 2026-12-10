@@ -138,53 +138,53 @@ interface DemoFarmer {
 
 // 10 farmers across 5 states (MH, KA, TN, UP, MP). Coordinates are approximate village-level points near each district.
 const DEMO_FARMERS: DemoFarmer[] = [
-  { email: 'farmer@demo.in', name: 'Ramesh Kumar [DEMO]', mobile: '9000000002', village: 'Rampur', district: 'Nashik', state: 'Maharashtra', lat: 20.0112, lng: 73.7605, products: [
-    { key: 'onion', title: 'Red Onion, Lasalgaon origin [DEMO]', description: 'Red onions, high dry matter. 25 kg bags.', quantity: 200, unit: 'Quintal', price: 1400 },
-    { key: 'tomato', title: 'Fresh Hybrid Tomatoes [DEMO]', description: 'Grade A hybrid tomatoes.', quantity: 50, unit: 'Quintal', price: 1800 },
-    { key: 'grapes', title: 'Thompson Seedless Grapes [DEMO]', description: 'Uniform berry size.', quantity: 20, unit: 'Quintal', price: 6000 },
+  { email: 'farmer@demo.in', name: 'Ramesh Kumar', mobile: '9000000002', village: 'Rampur', district: 'Nashik', state: 'Maharashtra', lat: 20.0112, lng: 73.7605, products: [
+    { key: 'onion', title: 'Red Onion, Lasalgaon origin', description: 'Red onions, high dry matter. 25 kg bags.', quantity: 200, unit: 'Quintal', price: 1400 },
+    { key: 'tomato', title: 'Fresh Hybrid Tomatoes', description: 'Grade A hybrid tomatoes.', quantity: 50, unit: 'Quintal', price: 1800 },
+    { key: 'grapes', title: 'Thompson Seedless Grapes', description: 'Uniform berry size.', quantity: 20, unit: 'Quintal', price: 6000 },
   ] },
-  { email: 'farmer2@demo.in', name: 'Sunita Patil [DEMO]', mobile: '9000000012', village: 'Hadapsar', district: 'Pune', state: 'Maharashtra', lat: 18.4967, lng: 73.9417, products: [
-    { key: 'onion', title: 'Pune Red Onion, small lots [DEMO]', description: 'Fresh from Pune district farms.', quantity: 80, unit: 'Quintal', price: 1550 },
-    { key: 'tomato', title: 'Tomatoes, Pune district [DEMO]', description: 'Desi tomatoes.', quantity: 30, unit: 'Quintal', price: 1750 },
+  { email: 'farmer2@demo.in', name: 'Sunita Patil', mobile: '9000000012', village: 'Hadapsar', district: 'Pune', state: 'Maharashtra', lat: 18.4967, lng: 73.9417, products: [
+    { key: 'onion', title: 'Pune Red Onion, small lots', description: 'Fresh from Pune district farms.', quantity: 80, unit: 'Quintal', price: 1550 },
+    { key: 'tomato', title: 'Tomatoes, Pune district', description: 'Desi tomatoes.', quantity: 30, unit: 'Quintal', price: 1750 },
   ] },
-  { email: 'farmer3@demo.in', name: 'Ganesh Jadhav [DEMO]', mobile: '9000000013', village: 'Tasgaon', district: 'Sangli', state: 'Maharashtra', lat: 17.0366, lng: 74.6046, products: [
-    { key: 'onion', title: 'Sangli Onion, lowest sticker price [DEMO]', description: 'Cheap per quintal but far from most buyers.', quantity: 150, unit: 'Quintal', price: 1250 },
-    { key: 'grapes', title: 'Sangli Grapes [DEMO]', description: 'Export grade.', quantity: 25, unit: 'Quintal', price: 5800 },
+  { email: 'farmer3@demo.in', name: 'Ganesh Jadhav', mobile: '9000000013', village: 'Tasgaon', district: 'Sangli', state: 'Maharashtra', lat: 17.0366, lng: 74.6046, products: [
+    { key: 'onion', title: 'Sangli Onion', description: 'Well-cured red onions from Sangli district.', quantity: 150, unit: 'Quintal', price: 1250 },
+    { key: 'grapes', title: 'Sangli Grapes', description: 'Export grade.', quantity: 25, unit: 'Quintal', price: 5800 },
   ] },
-  { email: 'farmer4@demo.in', name: 'Lakshmi Gowda [DEMO]', mobile: '9000000014', village: 'Hunsur', district: 'Mysuru', state: 'Karnataka', lat: 12.3060, lng: 76.2897, products: [
-    { key: 'tomato', title: 'Mysuru Tomatoes [DEMO]', description: 'Hybrid tomatoes.', quantity: 60, unit: 'Quintal', price: 1650 },
-    { key: 'onion', title: 'Onion, Mysuru [DEMO]', description: 'Medium size onions.', quantity: 70, unit: 'Quintal', price: 1500 },
+  { email: 'farmer4@demo.in', name: 'Lakshmi Gowda', mobile: '9000000014', village: 'Hunsur', district: 'Mysuru', state: 'Karnataka', lat: 12.3060, lng: 76.2897, products: [
+    { key: 'tomato', title: 'Mysuru Tomatoes', description: 'Hybrid tomatoes.', quantity: 60, unit: 'Quintal', price: 1650 },
+    { key: 'onion', title: 'Onion, Mysuru', description: 'Medium size onions.', quantity: 70, unit: 'Quintal', price: 1500 },
   ] },
-  { email: 'farmer5@demo.in', name: 'Basavaraj Hiremath [DEMO]', mobile: '9000000015', village: 'Kalghatgi', district: 'Dharwad', state: 'Karnataka', lat: 15.1833, lng: 74.9667, products: [
-    { key: 'onion', title: 'Dharwad Onion [DEMO]', description: 'Dry onions.', quantity: 120, unit: 'Quintal', price: 1450 },
-    { key: 'potato', title: 'Potato, Dharwad [DEMO]', description: 'Table potato.', quantity: 40, unit: 'Quintal', price: 950 },
+  { email: 'farmer5@demo.in', name: 'Basavaraj Hiremath', mobile: '9000000015', village: 'Kalghatgi', district: 'Dharwad', state: 'Karnataka', lat: 15.1833, lng: 74.9667, products: [
+    { key: 'onion', title: 'Dharwad Onion', description: 'Dry onions.', quantity: 120, unit: 'Quintal', price: 1450 },
+    { key: 'potato', title: 'Potato, Dharwad', description: 'Table potato.', quantity: 40, unit: 'Quintal', price: 950 },
   ] },
-  { email: 'farmer6@demo.in', name: 'Murugan S [DEMO]', mobile: '9000000016', village: 'Bhavani', district: 'Erode', state: 'Tamil Nadu', lat: 11.4455, lng: 77.6811, products: [
-    { key: 'turmeric', title: 'Erode Turmeric Finger [DEMO]', description: 'Polished fingers. Curcumin 3.5%+.', quantity: 30, unit: 'Quintal', price: 12000 },
-    { key: 'onion', title: 'Small Onion, Erode [DEMO]', description: 'Sambar onions.', quantity: 40, unit: 'Quintal', price: 1700 },
+  { email: 'farmer6@demo.in', name: 'Murugan S', mobile: '9000000016', village: 'Bhavani', district: 'Erode', state: 'Tamil Nadu', lat: 11.4455, lng: 77.6811, products: [
+    { key: 'turmeric', title: 'Erode Turmeric Finger', description: 'Polished fingers. Curcumin 3.5%+.', quantity: 30, unit: 'Quintal', price: 12000 },
+    { key: 'onion', title: 'Small Onion, Erode', description: 'Sambar onions.', quantity: 40, unit: 'Quintal', price: 1700 },
   ] },
-  { email: 'farmer7@demo.in', name: 'Selvi Rajan [DEMO]', mobile: '9000000017', village: 'Pollachi', district: 'Coimbatore', state: 'Tamil Nadu', lat: 10.6609, lng: 77.0048, products: [
-    { key: 'tomato', title: 'Coimbatore Tomatoes [DEMO]', description: 'Hybrid.', quantity: 45, unit: 'Quintal', price: 1900 },
-    { key: 'banana', title: 'Robusta Banana [DEMO]', description: 'Green bunches.', quantity: 35, unit: 'Quintal', price: 1300 },
+  { email: 'farmer7@demo.in', name: 'Selvi Rajan', mobile: '9000000017', village: 'Pollachi', district: 'Coimbatore', state: 'Tamil Nadu', lat: 10.6609, lng: 77.0048, products: [
+    { key: 'tomato', title: 'Coimbatore Tomatoes', description: 'Hybrid.', quantity: 45, unit: 'Quintal', price: 1900 },
+    { key: 'banana', title: 'Robusta Banana', description: 'Green bunches.', quantity: 35, unit: 'Quintal', price: 1300 },
   ] },
-  { email: 'farmer8@demo.in', name: 'Anil Yadav [DEMO]', mobile: '9000000018', village: 'Fatehabad', district: 'Agra', state: 'Uttar Pradesh', lat: 27.0197, lng: 78.3047, products: [
-    { key: 'potato', title: 'Pukhraj Potato from Agra [DEMO]', description: 'Pukhraj variety, 35-50mm.', quantity: 100, unit: 'Quintal', price: 900 },
-    { key: 'onion', title: 'Onion, Agra [DEMO]', description: 'Dry onions.', quantity: 60, unit: 'Quintal', price: 1350 },
+  { email: 'farmer8@demo.in', name: 'Anil Yadav', mobile: '9000000018', village: 'Fatehabad', district: 'Agra', state: 'Uttar Pradesh', lat: 27.0197, lng: 78.3047, products: [
+    { key: 'potato', title: 'Pukhraj Potato from Agra', description: 'Pukhraj variety, 35-50mm.', quantity: 100, unit: 'Quintal', price: 900 },
+    { key: 'onion', title: 'Onion, Agra', description: 'Dry onions.', quantity: 60, unit: 'Quintal', price: 1350 },
   ] },
-  { email: 'farmer9@demo.in', name: 'Rajesh Singh [DEMO]', mobile: '9000000019', village: 'Malihabad', district: 'Lucknow', state: 'Uttar Pradesh', lat: 26.9238, lng: 80.7123, products: [
-    { key: 'wheat', title: 'Lucknow Wheat [DEMO]', description: 'Sharbati blend.', quantity: 300, unit: 'Quintal', price: 2300 },
-    { key: 'potato', title: 'Potato, Lucknow [DEMO]', description: 'Fresh dug.', quantity: 80, unit: 'Quintal', price: 850 },
+  { email: 'farmer9@demo.in', name: 'Rajesh Singh', mobile: '9000000019', village: 'Malihabad', district: 'Lucknow', state: 'Uttar Pradesh', lat: 26.9238, lng: 80.7123, products: [
+    { key: 'wheat', title: 'Lucknow Wheat', description: 'Sharbati blend.', quantity: 300, unit: 'Quintal', price: 2300 },
+    { key: 'potato', title: 'Potato, Lucknow', description: 'Fresh dug.', quantity: 80, unit: 'Quintal', price: 850 },
   ] },
-  { email: 'farmer10@demo.in', name: 'Meena Verma [DEMO]', mobile: '9000000020', village: 'Sehore', district: 'Bhopal', state: 'Madhya Pradesh', lat: 23.2029, lng: 77.0851, products: [
-    { key: 'wheat', title: 'Sharbati Wheat (Premium) [DEMO]', description: 'High gluten, ideal for atta mills.', quantity: 500, unit: 'Quintal', price: 2350 },
-    { key: 'onion', title: 'Onion, Bhopal [DEMO]', description: 'Red onions.', quantity: 90, unit: 'Quintal', price: 1380 },
+  { email: 'farmer10@demo.in', name: 'Meena Verma', mobile: '9000000020', village: 'Sehore', district: 'Bhopal', state: 'Madhya Pradesh', lat: 23.2029, lng: 77.0851, products: [
+    { key: 'wheat', title: 'Sharbati Wheat (Premium)', description: 'High gluten, ideal for atta mills.', quantity: 500, unit: 'Quintal', price: 2350 },
+    { key: 'onion', title: 'Onion, Bhopal', description: 'Red onions.', quantity: 90, unit: 'Quintal', price: 1380 },
   ] },
 ];
 
 const DEMO_BUYERS = [
-  { email: 'buyer@demo.in', name: 'Priya Traders [DEMO]', mobile: '9000000003', company: 'Priya Agro Traders [DEMO]', district: 'Pune', state: 'Maharashtra', lat: 18.5314, lng: 73.8446 },
-  { email: 'buyer2@demo.in', name: 'Bangalore Fresh Mart [DEMO]', mobile: '9000000004', company: 'Bangalore Fresh Mart [DEMO]', district: 'Bangalore', state: 'Karnataka', lat: 12.9352, lng: 77.6245 },
-  { email: 'buyer3@demo.in', name: 'Chennai Greens [DEMO]', mobile: '9000000005', company: 'Chennai Greens [DEMO]', district: 'Chennai', state: 'Tamil Nadu', lat: 13.0418, lng: 80.2341 },
+  { email: 'buyer@demo.in', name: 'Priya Traders', mobile: '9000000003', company: 'Priya Agro Traders', district: 'Pune', state: 'Maharashtra', lat: 18.5314, lng: 73.8446 },
+  { email: 'buyer2@demo.in', name: 'Bangalore Fresh Mart', mobile: '9000000004', company: 'Bangalore Fresh Mart', district: 'Bangalore', state: 'Karnataka', lat: 12.9352, lng: 77.6245 },
+  { email: 'buyer3@demo.in', name: 'Chennai Greens', mobile: '9000000005', company: 'Chennai Greens', district: 'Chennai', state: 'Tamil Nadu', lat: 13.0418, lng: 80.2341 },
 ];
 
 async function main() {
@@ -194,11 +194,12 @@ async function main() {
   const seedPw = process.env.SEED_DEMO_PASSWORD || undefined; // normalize empty string to undefined
   const allowProdSeed = process.env.ALLOW_DEMO_SEED_IN_PRODUCTION === 'true';
   const resetPasswords = process.env.SEED_RESET_PASSWORDS === 'true';
-  if (isProd && (!allowProdSeed || !seedPw || seedPw.length < 8)) {
+  const useRoleDefaults = process.env.SEED_USE_ROLE_DEFAULT_PASSWORDS === 'true';
+  if (isProd && (!allowProdSeed || (!useRoleDefaults && (!seedPw || seedPw.length < 8)))) {
     throw new Error('Refusing to create demo accounts in production. Set ALLOW_DEMO_SEED_IN_PRODUCTION=true and SEED_DEMO_PASSWORD (min 8 chars) to override, or do not run the seed.');
   }
   if (seedPw && seedPw.length < 8) throw new Error('SEED_DEMO_PASSWORD must be at least 8 characters.');
-  const pw = (fallback: string) => bcrypt.hash(seedPw ?? fallback, 12);
+  const pw = (fallback: string) => bcrypt.hash(useRoleDefaults ? fallback : (seedPw ?? fallback), 12);
 
   // ─── Users ───────────────────────────────────────────────────────
   console.log('[Seed] Creating DEMO users...');
@@ -330,7 +331,7 @@ async function main() {
     await prisma.order.create({
       data: {
         buyerId: demoBuyerId, farmerId: demoFarmerId, status: 'ACCEPTED', totalAmount: line / 100, totalPaise: line, farmTotalPaise: line,
-        quantityKg: 10, fulfilment: 'SINGLE', notes: 'Demo order: please disregard', isDemo: true,
+        quantityKg: 10, fulfilment: 'SINGLE', notes: null, isDemo: true,
         items: { create: { productId: firstProduct.id, quantity: 10, unit: 'KG', price: firstProduct.price, quantityKg: 10, pricePaise: firstProduct.pricePaise ?? toPaise(firstProduct.price), lineTotalPaise: line } },
       },
     });

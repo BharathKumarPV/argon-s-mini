@@ -47,6 +47,16 @@ export function resetJwtSecretCache(): void {
   cachedSecret = null;
 }
 
+export function resolveOtpPepper(env: NodeJS.ProcessEnv = process.env): string {
+  const pepper = env.OTP_PEPPER?.trim();
+  if (pepper && pepper.length >= 16) return pepper;
+  return crypto.createHmac('sha256', resolveJwtSecret(env)).update('kisanconnect-otp-pepper-v2').digest('hex');
+}
+
+export function getDeliveryOtpTtlMinutes(env: NodeJS.ProcessEnv = process.env): number {
+  return numEnv('DELIVERY_OTP_TTL_MINUTES', 240, env);
+}
+
 const DEFAULT_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:3000'];
 
 /** CORS_ORIGINS is a comma separated list. In development localhost origins are always allowed. */
@@ -69,6 +79,11 @@ export function numEnv(name: string, fallback: number, env: NodeJS.ProcessEnv = 
 /** Optional Google OAuth 2.0 Web Client ID for verifying Google Sign-In ID tokens. */
 export function getGoogleClientId(env: NodeJS.ProcessEnv = process.env): string | null {
   const value = env.GOOGLE_CLIENT_ID?.trim();
+  return value ? value : null;
+}
+
+export function getGoogleMapsServerKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const value = (env.GOOGLE_MAPS_SERVER_API_KEY ?? env.GOOGLE_MAPS_API_KEY ?? '').trim();
   return value ? value : null;
 }
 

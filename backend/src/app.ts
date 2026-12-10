@@ -2,7 +2,7 @@
  * Express app factory. Kept separate from index.ts (which listens and schedules cron jobs)
  * so the same app can be used by tests and by a serverless entry point.
  */
-import 'express-async-errors'; // Express 4 does not forward rejected promises from async handlers; this makes DB errors reach the 500 handler instead of hanging the request.
+import 'express-async-errors';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
@@ -22,8 +22,17 @@ import alertsRouter from './routes/alerts';
 import adminRouter from './routes/admin';
 import dashboardRouter from './routes/dashboard';
 import reviewsRouter from './routes/reviews';
+import addressesRouter from './routes/addresses';
+import mapsRouter from './routes/maps';
+import cartRouter from './routes/cart';
+import checkoutRouter from './routes/checkout';
+import riderRouter from './routes/rider';
+import returnsRouter from './routes/returns';
+import supportRouter from './routes/support';
+import mediaRouter from './routes/media';
 
 import { dataGovProvider } from './services/dataGovProvider';
+import { processPaymentWebhook } from './services/paymentService';
 import { prisma } from './lib/prisma';
 import { getJwtSecret, numEnv, resolveCorsOrigins } from './config/env';
 
@@ -39,11 +48,13 @@ export async function checkHealth() {
 
 export function createApp(env?: NodeJS.ProcessEnv) {
   const activeEnv = env ?? process.env;
-  // Fail fast in production if JWT_SECRET is missing or an example value.
   getJwtSecret();
 
   const app = express();
-  if (activeEnv.TRUST_PROXY) app.set('trust proxy', Number(activeEnv.TRUST_PROXY) || activeEnv.TRUST_PROXY);
+  const trustProxyRaw = activeEnv.TRUST_PROXY !== undefined ? activeEnv.TRUST_PROXY.trim() : '1';
+  if (trustProxyRaw && trustProxyRaw !== 'false' && trustProxyRaw !== '0') {
+    app.set('trust proxy', Number(trustProxyRaw) || trustProxyRaw);
+  }
 
   app.use(
     helmet({
@@ -57,6 +68,7 @@ export function createApp(env?: NodeJS.ProcessEnv) {
           scriptSrc: [
             "'self'",
             'https://accounts.google.com',
+            'https://checkout.razorpay.com',
             'https://maps.googleapis.com',
             'https://*.googleapis.com',
             'https://*.gstatic.com',
@@ -64,6 +76,8 @@ export function createApp(env?: NodeJS.ProcessEnv) {
           frameSrc: [
             "'self'",
             'https://accounts.google.com',
+            'https://api.razorpay.com',
+            'https://checkout.razorpay.com',
             'https://*.google.com',
             'https://*.googleapis.com',
           ],
@@ -71,7 +85,11 @@ export function createApp(env?: NodeJS.ProcessEnv) {
           childSrc: ["'self'", 'blob:'],
           connectSrc: [
             "'self'",
+            'ws:',
+            'wss:',
             'https://accounts.google.com',
+            'https://api.razorpay.com',
+            'https://lumberjack.razorpay.com',
             'https://maps.googleapis.com',
             'https://*.googleapis.com',
             'https://*.google.com',
@@ -114,19 +132,20 @@ export function createApp(env?: NodeJS.ProcessEnv) {
   app.use(
     cors({
       origin: (origin, cb) => {
-        // Same-origin / curl requests have no Origin header.
         if (!origin || origins.includes(origin)) return cb(null, true);
         return cb(null, false);
       },
       credentials: true,
     })
   );
-  app.use(express.json({
-    limit: '1mb',
-    verify: (req, _res, buf) => {
-      (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-    },
-  }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true }));
 
   const authLimiter = rateLimit({
@@ -134,12 +153,24 @@ export function createApp(env?: NodeJS.ProcessEnv) {
     limit: numEnv('AUTH_RATE_LIMIT_MAX', 20, activeEnv),
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false, forwardedHeader: false },
     message: { error: 'Too many attempts. Please try again later.' },
   });
   app.use('/api/auth/login', authLimiter);
   app.use('/api/auth/register', authLimiter);
   app.use('/api/auth/google', authLimiter);
   app.use('/api/auth/google/complete', authLimiter);
+  app.use('/api/auth/otp', authLimiter);
+
+  const mapsLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: numEnv('MAPS_RATE_LIMIT_PER_MIN', 60, activeEnv),
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false, forwardedHeader: false },
+    message: { error: 'Too many map lookup requests. Please wait a moment.' },
+  });
+  app.use('/api/maps', mapsLimiter);
 
   const health = async (_req: express.Request, res: express.Response) => {
     const db = await checkHealth();
@@ -155,6 +186,22 @@ export function createApp(env?: NodeJS.ProcessEnv) {
 
   app.use('/api/auth', createAuthRouter(env));
   app.use('/api/payments', createPaymentsRouter(env));
+  app.post('/api/webhooks/razorpay', async (req: express.Request & { rawBody?: string }, res) => {
+    const sig = req.header('x-razorpay-signature') ?? req.header('x-kc-payment-signature');
+    const eventId = req.header('x-razorpay-event-id') ?? req.header('x-kc-event-id');
+    const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
+    const result = await processPaymentWebhook(rawBody, sig, req.body, env, eventId);
+    res.json(result);
+  });
+
+  app.use('/api/addresses', addressesRouter);
+  app.use('/api/maps', mapsRouter);
+  app.use('/api/cart', cartRouter);
+  app.use('/api/checkout', checkoutRouter);
+  app.use('/api/rider', riderRouter);
+  app.use('/api/returns', returnsRouter);
+  app.use('/api/support', supportRouter);
+  app.use('/api/media', mediaRouter);
   app.use('/api/markets', marketsRouter);
   app.use('/api/commodities', commoditiesRouter);
   app.use('/api/prices', pricesRouter);
@@ -182,7 +229,11 @@ export function createApp(env?: NodeJS.ProcessEnv) {
     res.status(404).json({ error: 'Route not found' });
   });
 
-  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((err: Error & { status?: number; code?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err.status && err.status >= 400 && err.status < 500) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     console.error('[Error]', err.message);
     res.status(500).json({ error: 'Internal server error' });
   });

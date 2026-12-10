@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Eye, EyeOff, Sprout, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Sprout } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { apiError } from '../api/client';
 import GoogleSignInButton from '../components/Auth/GoogleSignInButton';
 import { INDIAN_STATES, getDistrictSuggestions } from '../lib/states';
 
-const SHOW_DEMO_LOGINS = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === 'true';
-
 const SUGGESTED_GOOGLE_ACCOUNTS = [
   { name: 'Bharath Kumar P V', email: 'bharathkumarp.v2006@gmail.com', badge: 'Google Account' },
-  { name: 'Metro Fresh Buyers', email: 'buyer@demo.in', badge: 'Verified Buyer' },
-  { name: 'Ramesh Patil', email: 'farmer@demo.in', badge: 'Verified Farmer' },
 ];
 
 interface OnboardingState {
@@ -154,24 +150,6 @@ export default function LoginPage() {
     }
   };
 
-  const quickLogin = async (demoEmail: string, demoPassword: string) => {
-    if (submittingRef.current) return;
-    submittingRef.current = true;
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-    setError('');
-    setIsLoading(true);
-    try {
-      await login(demoEmail, demoPassword);
-      navigate(from, { replace: true });
-    } catch (err: unknown) {
-      setError(apiError(err, 'Sign-in failed. Please try again.').message);
-    } finally {
-      submittingRef.current = false;
-      setIsLoading(false);
-    }
-  };
-
   return (
     <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center bg-[#F8F9F7] px-4 py-10 sm:py-12">
       <div className="w-full max-w-[420px] bg-white rounded-2xl border border-[#171717]/[0.08] p-6 sm:p-7">
@@ -269,7 +247,7 @@ export default function LoginPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="google-district" className="block text-sm font-medium text-[#171717] mb-1.5">
                     District
@@ -497,41 +475,12 @@ export default function LoginPage() {
               </button>
             </form>
 
-            {SHOW_DEMO_LOGINS && (
-              <div className="mt-5 pt-4 border-t border-[#171717]/[0.08]">
-                <p className="text-xs text-[#525252] text-center mb-2.5">
-                  Instant role access (development accounts)
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { label: 'Buyer', email: 'buyer@demo.in', password: 'buyer123' },
-                    { label: 'Farmer', email: 'farmer@demo.in', password: 'farmer123' },
-                    { label: 'Admin', email: 'admin@kisanconnect.in', password: 'admin123' },
-                  ].map(({ label, email: e, password: p }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => quickLogin(e, p)}
-                      className="h-9 text-xs font-medium px-2 rounded-lg bg-[#F8F9F7] border border-[#171717]/[0.1] hover:border-[#15803D]/40 text-[#171717] hover:text-[#15803D] transition-colors duration-150 disabled:opacity-50"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mt-6 pt-4 border-t border-[#171717]/[0.06] flex flex-col items-center gap-2">
+            <div className="mt-6 pt-4 border-t border-[#171717]/[0.06] flex flex-col items-center">
               <p className="text-sm text-center text-[#525252]">
                 New to KisanConnect?{' '}
                 <Link to="/register" className="text-[#15803D] font-medium hover:underline">
                   Create an account
                 </Link>
-              </p>
-              <p className="text-[11px] text-[#737373] inline-flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                Encrypted session · Direct farm-to-buyer settlement
               </p>
             </div>
           </>

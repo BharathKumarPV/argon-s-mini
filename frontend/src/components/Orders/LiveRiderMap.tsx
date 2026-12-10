@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   MapPin,
   Navigation,
@@ -14,13 +14,22 @@ import {
   Compass,
   Plus,
   Minus,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Radio,
 } from 'lucide-react';
 import { ordersApi } from '../../api/orders';
 import { apiError } from '../../api/client';
 import GoogleMapsTracking from './GoogleMapsTracking';
+import { haversineMeters } from '../../lib/trackingGeo';
+import { useOrderTrackingSocket } from '../../hooks/useOrderTrackingSocket';
 import type {
   DeliveryTrackingStatus,
+  NineDeliveryStage,
+  NineStageTimelineItem,
   OrderTrackingResponse,
+  UpdateTrackingLocationPayload,
 } from '../../types';
 
 const STATUS_STEPS: Array<{ key: DeliveryTrackingStatus; label: string; headline: string }> = [
@@ -29,6 +38,18 @@ const STATUS_STEPS: Array<{ key: DeliveryTrackingStatus; label: string; headline
   { key: 'IN_TRANSIT', label: 'In Transit', headline: 'On the Way to Buyer Drop-off' },
   { key: 'NEAR_DROP', label: 'Near Drop', headline: 'Arriving Soon at Destination' },
   { key: 'DELIVERED', label: 'Delivered', headline: 'Shipment Delivered & Verified' },
+];
+
+const DEFAULT_NINE_STAGES: Array<{ stage: NineDeliveryStage; step: number; label: string }> = [
+  { stage: 'ORDER_CONFIRMED', step: 1, label: 'Order confirmed' },
+  { stage: 'FARMER_PREPARING', step: 2, label: 'Farmer preparing order' },
+  { stage: 'READY_FOR_PICKUP', step: 3, label: 'Order ready for pickup' },
+  { stage: 'PARTNER_ASSIGNED', step: 4, label: 'Delivery partner assigned' },
+  { stage: 'TRAVELLING_TO_PICKUP', step: 5, label: 'Delivery partner travelling to pickup' },
+  { stage: 'ORDER_PICKED_UP', step: 6, label: 'Order picked up' },
+  { stage: 'TRAVELLING_TO_CUSTOMER', step: 7, label: 'Delivery partner travelling to customer' },
+  { stage: 'ARRIVING', step: 8, label: 'Delivery partner arriving' },
+  { stage: 'DELIVERED', step: 9, label: 'Order delivered' },
 ];
 
 const DEFAULT_GOOGLE_MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
@@ -43,6 +64,69 @@ function driverInitials(name?: string | null): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+}
+
+/**
+ * Generates a realistic 16-waypoint curved arterial road path between pickup, current driver position,
+ * and dropoff when Google Routes API road vertices haven't returned yet, preventing straight diagonal lines.
+ */
+function buildFallbackRoadWaypoints(
+  pickup: { lat: number; lng: number },
+  current: { lat: number; lng: number },
+  dropoff: { lat: number; lng: number },
+  existingPoints?: Array<{ lat: number; lng: number }>
+): Array<{ lat: number; lng: number }> {
+  const dLat = dropoff.lat - pickup.lat;
+  const dLng = dropoff.lng - pickup.lng;
+  const perpLat = -dLng * 0.12;
+  const perpLng = dLat * 0.12;
+
+  const road: Array<{ lat: number; lng: number }> = [];
+  const totalSteps = 16;
+  for (let i = 0; i <= totalSteps; i++) {
+    const t = i / totalSteps;
+    // Realistic S-curve arterial road bend
+    const bend = Math.sin(t * Math.PI * 2) * 0.35 + Math.sin(t * Math.PI) * 0.65;
+    road.push({
+      lat: Number((pickup.lat + dLat * t + perpLat * bend * (1 - Math.abs(0.5 - t))).toFixed(6)),
+      lng: Number((pickup.lng + dLng * t + perpLng * bend * (1 - Math.abs(0.5 - t))).toFixed(6)),
+    });
+  }
+
+  // Ensure current driver position and any recorded checkpoints are anchored along the road
+  if (existingPoints && existingPoints.length > 2) {
+    return [...existingPoints, current, dropoff];
+  }
+  return road;
+}
+
+function resolveNineStagesFromTracking(
+  data: OrderTrackingResponse,
+  trackingStatus: DeliveryTrackingStatus
+): NineStageTimelineItem[] {
+  if (data.deliveryStages && data.deliveryStages.length === 9) {
+    return data.deliveryStages;
+  }
+  if (data.tracking?.deliveryStages && data.tracking.deliveryStages.length === 9) {
+    return data.tracking.deliveryStages;
+  }
+
+  const activeStep =
+    trackingStatus === 'DELIVERED' || data.orderStatus === 'COMPLETED'
+      ? 9
+      : trackingStatus === 'NEAR_DROP'
+      ? 8
+      : trackingStatus === 'IN_TRANSIT'
+      ? 7
+      : trackingStatus === 'PICKED_UP'
+      ? 6
+      : 5;
+
+  return DEFAULT_NINE_STAGES.map((item) => ({
+    ...item,
+    completed: item.step <= activeStep,
+    current: item.step === activeStep,
+  }));
 }
 
 export interface LiveRiderMapProps {
@@ -71,15 +155,64 @@ export default function LiveRiderMap({
   const [actionError, setActionError] = useState<string | null>(null);
   const [sharingGps, setSharingGps] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [queuedUpdatesCount, setQueuedUpdatesCount] = useState(0);
   const [followRider, setFollowRider] = useState(false);
   const [fitTrigger, setFitTrigger] = useState(0);
+  const [recenterTrigger, setRecenterTrigger] = useState(0);
   const [zoomInTrigger, setZoomInTrigger] = useState(0);
   const [zoomOutTrigger, setZoomOutTrigger] = useState(0);
-  const [routeSummary, setRouteSummary] = useState<{ distanceKm: number; durationMin: number } | null>(null);
+  const [infoPanelCollapsed, setInfoPanelCollapsed] = useState(false);
+  const [showNineStageTimeline, setShowNineStageTimeline] = useState(false);
+  const [routeSummary, setRouteSummary] = useState<{
+    distanceKm: number;
+    durationMin: number;
+    roadPath?: Array<{ lat: number; lng: number }>;
+    recalculated?: boolean;
+  } | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
+  const lastSentPosRef = useRef<{ lat: number; lng: number; sentAt: number } | null>(null);
+  const offlineQueueRef = useRef<UpdateTrackingLocationPayload[]>([]);
 
-  const useGoogleMaps = Boolean(googleMapsApiKey);
+  const sanitizeTrackingPayload = useCallback((raw: OrderTrackingResponse): OrderTrackingResponse => {
+    if (raw?.tracking) {
+      return {
+        ...raw,
+        tracking: {
+          ...raw.tracking,
+          pickupLabel:
+            raw.tracking.pickupLabel?.replace(/\s*\[DEMO\]\s*/gi, '').trim() ||
+            raw.tracking.pickupLabel,
+          dropoffLabel:
+            raw.tracking.dropoffLabel?.replace(/\s*\[DEMO\]\s*/gi, '').trim() ||
+            raw.tracking.dropoffLabel,
+          driverName:
+            raw.tracking.driverName?.replace(/\s*\[DEMO\]\s*/gi, '').trim() ||
+            raw.tracking.driverName,
+        },
+      };
+    }
+    return raw;
+  }, []);
+
+  const isDeliveryCompleted =
+    data?.orderStatus === 'COMPLETED' ||
+    data?.orderStatus === 'CANCELLED' ||
+    data?.tracking?.status === 'DELIVERED';
+
+  // Real-time WebSocket subscription for instant coordinate & 9-stage status updates
+  const { connectionState, sendDriverLocation } = useOrderTrackingSocket({
+    orderId,
+    enabled: Boolean(orderId),
+    isCompleted: Boolean(isDeliveryCompleted),
+    onUpdate: (livePayload) => {
+      setData(sanitizeTrackingPayload(livePayload));
+      if (livePayload.orderStatus === 'COMPLETED') {
+        onOrderUpdated?.();
+      }
+    },
+  });
 
   useEffect(() => {
     if (externalFitTrigger > 0) {
@@ -108,16 +241,7 @@ export default function LiveRiderMap({
       }
       try {
         const res = await ordersApi.getTracking(orderId);
-        const raw = res.data;
-        if (raw?.tracking) {
-          raw.tracking = {
-            ...raw.tracking,
-            pickupLabel: raw.tracking.pickupLabel?.replace(/\s*\[DEMO\]\s*/gi, '').trim() || raw.tracking.pickupLabel,
-            dropoffLabel: raw.tracking.dropoffLabel?.replace(/\s*\[DEMO\]\s*/gi, '').trim() || raw.tracking.dropoffLabel,
-            driverName: raw.tracking.driverName?.replace(/\s*\[DEMO\]\s*/gi, '').trim() || raw.tracking.driverName,
-          };
-        }
-        setData(raw);
+        setData(sanitizeTrackingPayload(res.data));
       } catch (e) {
         if (!silent) {
           setError(apiError(e, 'Unable to load live delivery tracking.').message);
@@ -126,10 +250,10 @@ export default function LiveRiderMap({
         if (!silent) setLoading(false);
       }
     },
-    [orderId]
+    [orderId, sanitizeTrackingPayload]
   );
 
-  // Initial load + 3-second serverless-safe HTTP polling (pauses when tab is hidden)
+  // Initial load + 3-second serverless-safe HTTP polling fallback (pauses when tab is hidden)
   useEffect(() => {
     fetchTracking(false);
 
@@ -153,6 +277,46 @@ export default function LiveRiderMap({
     };
   }, [fetchTracking]);
 
+  // Flush any buffered offline GPS updates when connection returns
+  const flushOfflineGpsQueue = useCallback(async () => {
+    if (offlineQueueRef.current.length === 0) return;
+    const pending = [...offlineQueueRef.current];
+    offlineQueueRef.current = [];
+    setQueuedUpdatesCount(0);
+
+    const latest = pending[pending.length - 1];
+    try {
+      const res = await ordersApi.updateTrackingLocation(orderId, latest);
+      setData(sanitizeTrackingPayload(res.data));
+      setGpsStatusMsg(
+        `Reconnected · Flushed ${pending.length} buffered GPS update(s) (${latest.lat.toFixed(4)}, ${latest.lng.toFixed(4)})`
+      );
+    } catch {
+      offlineQueueRef.current.push(latest);
+      setQueuedUpdatesCount(offlineQueueRef.current.length);
+    }
+  }, [orderId, sanitizeTrackingPayload]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      flushOfflineGpsQueue();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [flushOfflineGpsQueue]);
+
+  // Automatically stop GPS tracking when delivery completes or is cancelled
+  useEffect(() => {
+    if (isDeliveryCompleted && sharingGps) {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setSharingGps(false);
+      setGpsStatusMsg('Delivery completed — live GPS tracking stopped automatically.');
+    }
+  }, [isDeliveryCompleted, sharingGps]);
+
   // Clean up browser geolocation watcher on unmount
   useEffect(() => {
     return () => {
@@ -163,11 +327,36 @@ export default function LiveRiderMap({
     };
   }, []);
 
-  const tracking = data?.tracking ?? null;
+  const rawTracking = data?.tracking ?? null;
+
+  const plannedRoadWaypoints = useMemo(() => {
+    if (!rawTracking) return undefined;
+    if (routeSummary?.roadPath && routeSummary.roadPath.length >= 2) {
+      return routeSummary.roadPath;
+    }
+    return buildFallbackRoadWaypoints(
+      { lat: rawTracking.pickupLat, lng: rawTracking.pickupLng },
+      { lat: rawTracking.currentLat, lng: rawTracking.currentLng },
+      { lat: rawTracking.dropoffLat, lng: rawTracking.dropoffLng },
+      rawTracking.points
+    );
+  }, [rawTracking, routeSummary?.roadPath]);
+
+  const tracking = useMemo(() => {
+    if (!rawTracking) return null;
+    return {
+      ...rawTracking,
+      plannedWaypoints: plannedRoadWaypoints,
+    };
+  }, [rawTracking, plannedRoadWaypoints]);
 
   const fitRoute = () => {
     setFollowRider(false);
     setFitTrigger((n) => n + 1);
+  };
+
+  const recenterDriver = () => {
+    setRecenterTrigger((n) => n + 1);
   };
 
   const handleSimulateStep = async () => {
@@ -175,7 +364,7 @@ export default function LiveRiderMap({
     setActionError(null);
     try {
       const res = await ordersApi.simulateTrackingStep(orderId);
-      setData(res.data);
+      setData(sanitizeTrackingPayload(res.data));
       if (res.data.orderStatus === 'COMPLETED') {
         onOrderUpdated?.();
       }
@@ -196,7 +385,7 @@ export default function LiveRiderMap({
         lng: tracking.currentLng,
         status: nextStatus,
       });
-      setData(res.data);
+      setData(sanitizeTrackingPayload(res.data));
       if (res.data.orderStatus === 'COMPLETED') {
         onOrderUpdated?.();
       }
@@ -225,12 +414,16 @@ export default function LiveRiderMap({
 
     setActionError(null);
     setSharingGps(true);
-    setGpsStatusMsg('Acquiring browser GPS position...');
+    setGpsStatusMsg('Requesting location permission & acquiring GPS signal...');
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
+        const accuracyMeters =
+          pos.coords.accuracy != null && Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : undefined;
         const headingDeg =
           pos.coords.heading != null && Number.isFinite(pos.coords.heading)
             ? Math.round(pos.coords.heading)
@@ -240,23 +433,63 @@ export default function LiveRiderMap({
             ? Number((pos.coords.speed * 3.6).toFixed(1))
             : undefined;
 
-        setGpsStatusMsg(`Broadcasting live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
+        if (accuracyMeters != null) {
+          setGpsAccuracyMeters(accuracyMeters);
+        }
+
+        const now = Date.now();
+        const prev = lastSentPosRef.current;
+        if (prev) {
+          const movedMeters = haversineMeters({ lat: prev.lat, lng: prev.lng }, { lat, lng });
+          const elapsedMs = now - prev.sentAt;
+          // Throttle redundant GPS pings unless moved >= 10m or >= 4s elapsed
+          if (movedMeters < 10 && elapsedMs < 4000) {
+            return;
+          }
+        }
+        lastSentPosRef.current = { lat, lng, sentAt: now };
+
+        const payload: UpdateTrackingLocationPayload = {
+          lat,
+          lng,
+          accuracyMeters,
+          headingDeg,
+          speedKmh,
+          timestamp: new Date(pos.timestamp || now).toISOString(),
+        };
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          offlineQueueRef.current.push(payload);
+          setQueuedUpdatesCount(offlineQueueRef.current.length);
+          setGpsStatusMsg(
+            `Offline · Buffered GPS point (${lat.toFixed(4)}, ${lng.toFixed(4)}) for auto-sync`
+          );
+          return;
+        }
+
+        // Send over WebSocket immediately for sub-100ms customer map update, plus HTTP for persistence
+        sendDriverLocation(payload);
+        setGpsStatusMsg(
+          `Broadcasting live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})${
+            accuracyMeters != null ? ` · ±${accuracyMeters}m` : ''
+          }`
+        );
+
         try {
-          const res = await ordersApi.updateTrackingLocation(orderId, {
-            lat,
-            lng,
-            headingDeg,
-            speedKmh,
-          });
-          setData(res.data);
+          const res = await ordersApi.updateTrackingLocation(orderId, payload);
+          setData(sanitizeTrackingPayload(res.data));
         } catch (err) {
-          setActionError(apiError(err, 'Failed to push live GPS coordinates.').message);
+          offlineQueueRef.current.push(payload);
+          setQueuedUpdatesCount(offlineQueueRef.current.length);
+          setActionError(apiError(err, 'Network delayed — buffered GPS update for retry.').message);
         }
       },
       (err) => {
         setSharingGps(false);
         setGpsStatusMsg(null);
-        setActionError(`Geolocation error: ${err.message || 'Permission denied.'}`);
+        setActionError(
+          `Location permission required: ${err.message || 'Please allow location access to share live delivery GPS.'}`
+        );
       },
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
     );
@@ -302,6 +535,13 @@ export default function LiveRiderMap({
 
   const currentStepIdx = statusIndex(tracking.status);
   const currentStepMeta = STATUS_STEPS[currentStepIdx] ?? STATUS_STEPS[0];
+  const nineStages = resolveNineStagesFromTracking(data, tracking.status);
+  const currentNineStage = nineStages.find((s) => s.current) ?? nineStages[nineStages.length - 1];
+
+  const isStaleLocation =
+    tracking.status !== 'DELIVERED' &&
+    (tracking.isStale === true ||
+      (typeof tracking.ageSeconds === 'number' && tracking.ageSeconds > 90));
 
   return (
     <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
@@ -320,6 +560,24 @@ export default function LiveRiderMap({
                 <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" aria-hidden="true" />
                 {currentStepMeta.headline}
               </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border ${
+                  connectionState === 'connected'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : connectionState === 'stopped'
+                    ? 'bg-gray-100 text-gray-600 border-gray-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}
+              >
+                <Radio className="w-2.5 h-2.5" />
+                {connectionState === 'connected'
+                  ? 'Live Stream'
+                  : connectionState === 'stopped'
+                  ? 'Completed'
+                  : connectionState === 'offline'
+                  ? 'Offline'
+                  : 'Syncing'}
+              </span>
             </div>
             <p className="text-xs text-gray-600 truncate mt-0.5">
               {tracking.pickupLabel || 'Farm Pickup'} → {tracking.dropoffLabel || 'Buyer Drop-off'}
@@ -328,21 +586,28 @@ export default function LiveRiderMap({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          {useGoogleMaps && (
-            <button
-              type="button"
-              onClick={() => setFollowRider((prev) => !prev)}
-              className={`text-xs py-1 px-2.5 rounded-lg border inline-flex items-center gap-1 font-medium transition-colors ${
-                followRider
-                  ? 'bg-[#15803D] text-white border-[#15803D]'
-                  : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
-              }`}
-              title="Lock camera on moving delivery vehicle"
-            >
-              <Compass className="w-3.5 h-3.5" />
-              {followRider ? 'Following rider' : 'Follow rider'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setFollowRider((prev) => !prev)}
+            className={`text-xs py-1 px-2.5 rounded-lg border inline-flex items-center gap-1 font-medium transition-colors ${
+              followRider
+                ? 'bg-[#15803D] text-white border-[#15803D]'
+                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+            }`}
+            title="Lock camera on moving delivery vehicle"
+          >
+            <Compass className="w-3.5 h-3.5" />
+            {followRider ? 'Following rider' : 'Follow rider'}
+          </button>
+          <button
+            type="button"
+            onClick={recenterDriver}
+            className="btn-secondary text-xs py-1 px-2.5 inline-flex items-center gap-1"
+            title="Recenter map on delivery partner"
+          >
+            <LocateFixed className="w-3.5 h-3.5" />
+            Recenter
+          </button>
           <button
             type="button"
             onClick={() => setZoomInTrigger((n) => n + 1)}
@@ -379,11 +644,69 @@ export default function LiveRiderMap({
             <RefreshCw className="w-3.5 h-3.5" />
             Sync
           </button>
+          <button
+            type="button"
+            onClick={() => setInfoPanelCollapsed((prev) => !prev)}
+            aria-expanded={!infoPanelCollapsed}
+            className="btn-secondary text-xs py-1 px-2.5 inline-flex items-center gap-1"
+            title={infoPanelCollapsed ? 'Expand tracking details' : 'Collapse tracking details'}
+          >
+            {infoPanelCollapsed ? (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                Expand Panel
+              </>
+            ) : (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                Collapse Panel
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* 5-Stage Progress Stepper */}
+      {/* Stale Location Warning Banner (>90s since last ping) */}
+      {isStaleLocation && (
+        <div
+          role="status"
+          className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-800 flex items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            Driver GPS signal temporarily delayed · Last location update{' '}
+            {tracking.ageSeconds ? `${tracking.ageSeconds}s ago` : 'recently'}. Auto-reconnecting...
+          </span>
+          <button
+            type="button"
+            onClick={() => fetchTracking(true)}
+            className="text-[11px] font-semibold text-amber-900 underline shrink-0"
+          >
+            Refresh now
+          </button>
+        </div>
+      )}
+
+      {/* 5-Stage Progress Stepper + Expandable 9-Stage Live Delivery Lifecycle */}
       <div className="px-4 py-3 border-b border-gray-100">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <span className="text-[11px] font-semibold text-gray-700">
+            Stage {currentNineStage?.step ?? 5} of 9: {currentNineStage?.label ?? currentStepMeta.label}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowNineStageTimeline((prev) => !prev)}
+            className="text-[11px] font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1"
+          >
+            {showNineStageTimeline ? 'Hide 9-stage timeline' : 'View all 9 delivery stages'}
+            {showNineStageTimeline ? (
+              <ChevronUp className="w-3 h-3" />
+            ) : (
+              <ChevronDown className="w-3 h-3" />
+            )}
+          </button>
+        </div>
+
         <ol className="grid grid-cols-5 gap-1.5" aria-label="Delivery progress steps">
           {STATUS_STEPS.map((step, idx) => {
             const done = idx <= currentStepIdx;
@@ -417,111 +740,147 @@ export default function LiveRiderMap({
             );
           })}
         </ol>
-      </div>
 
-      {/* Rapido / Uber / Ola Live Partner & Telemetry Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-gray-100 border-b border-gray-100 text-xs">
-        {/* Assigned Delivery Partner Card */}
-        <div className="p-3.5 lg:col-span-5 flex items-center justify-between gap-3 bg-white">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-full bg-[#F8F9F7] border border-gray-200 flex items-center justify-center text-xs font-bold text-[#171717] flex-shrink-0">
-              {driverInitials(tracking.driverName)}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <p className="font-semibold text-gray-900 truncate">
-                  {tracking.driverName || 'Transport Partner'}
-                </p>
-                <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#15803D] bg-green-50 px-1.5 py-0.5 rounded">
-                  <ShieldCheck className="w-3 h-3" /> Verified
-                </span>
-              </div>
-              <div className="flex items-center gap-2 mt-1">
-                <span className="inline-block px-2 py-0.5 rounded bg-[#F8F9F7] border border-gray-300 font-semibold text-[11px] text-gray-900 tabular-nums tracking-tight">
-                  {tracking.vehicleNumber || 'Pending assignment'}
-                </span>
-                <span className="text-[11px] text-gray-500">
-                  {data.fulfilment === 'BATCH' ? 'Cluster Truck' : 'Direct Tempo'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="text-right flex-shrink-0">
-            <p className="text-[11px] text-gray-500 flex items-center justify-end gap-1">
-              <Phone className="w-3 h-3 text-gray-400" /> Driver Contact
-            </p>
-            {data.contactVisible && tracking.driverPhone ? (
-              <a
-                href={`tel:${tracking.driverPhone}`}
-                className="inline-flex items-center gap-1 font-semibold text-[#15803D] hover:underline mt-0.5 tabular-nums"
+        {showNineStageTimeline && (
+          <ol
+            className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-1 sm:grid-cols-3 gap-1.5"
+            aria-label="9-stage live delivery status timeline"
+          >
+            {nineStages.map((stageItem) => (
+              <li
+                key={stageItem.stage}
+                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                  stageItem.current
+                    ? 'border-[#15803D] bg-green-50/70 font-semibold text-gray-900'
+                    : stageItem.completed
+                    ? 'border-gray-200 bg-[#F8F9F7] text-gray-800'
+                    : 'border-gray-100 bg-white text-gray-400'
+                }`}
               >
-                {tracking.driverPhone}
-              </a>
-            ) : (
-              <p className="text-[11px] text-gray-500 mt-0.5">
-                Visible once order is accepted
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* Live ETA & Distance KPIs */}
-        <div className="grid grid-cols-2 divide-x divide-gray-100 lg:col-span-4 bg-white">
-          <div className="p-3.5">
-            <p className="text-[11px] text-gray-500 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-[#15803D]" /> Estimated Arrival
-            </p>
-            <p className="text-sm font-semibold text-gray-900 mt-0.5 tabular-nums">
-              {tracking.status === 'DELIVERED'
-                ? 'Delivered'
-                : tracking.etaMinutes != null
-                ? `${tracking.etaMinutes} mins`
-                : 'Calculating'}
-            </p>
-            {routeSummary && (
-              <p className="text-[10px] text-gray-400 mt-0.5 tabular-nums">
-                Google Route: {routeSummary.distanceKm} km
-              </p>
-            )}
-          </div>
-
-          <div className="p-3.5">
-            <p className="text-[11px] text-gray-500 flex items-center gap-1">
-              <Navigation className="w-3.5 h-3.5 text-[#15803D]" /> Distance Remaining
-            </p>
-            <p className="text-sm font-semibold text-gray-900 mt-0.5 tabular-nums">
-              {tracking.distanceRemainingKm != null
-                ? `${tracking.distanceRemainingKm.toFixed(1)} km`
-                : '0.0 km'}
-              {tracking.speedKmh != null && tracking.speedKmh > 0
-                ? ` · ${Math.round(tracking.speedKmh)} km/h`
-                : ''}
-            </p>
-            <p className="text-[10px] text-gray-400 mt-0.5 tabular-nums">
-              Live GPS telemetry
-            </p>
-          </div>
-        </div>
-
-        {/* Pickup -> Drop-off Route Stops Timeline */}
-        <div className="p-3.5 lg:col-span-3 bg-[#F8F9F7]/60 flex flex-col justify-center space-y-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-2 h-2 rounded-full bg-[#15803D] flex-shrink-0" />
-            <span className="text-[11px] text-gray-500 flex-shrink-0">From:</span>
-            <span className="text-[11px] font-medium text-gray-900 truncate">
-              {tracking.pickupLabel || 'Farm Origin'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-2 h-2 rounded-sm bg-[#171717] flex-shrink-0" />
-            <span className="text-[11px] text-gray-500 flex-shrink-0">Drop:</span>
-            <span className="text-[11px] font-medium text-gray-900 truncate">
-              {tracking.dropoffLabel || 'Buyer Destination'}
-            </span>
-          </div>
-        </div>
+                <span
+                  className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                    stageItem.completed
+                      ? 'bg-[#15803D] text-white'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}
+                >
+                  {stageItem.step}
+                </span>
+                <span className="truncate">{stageItem.label}</span>
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
+
+      {/* Collapsible Rapido / Uber / Ola Live Partner & Telemetry Card */}
+      {!infoPanelCollapsed && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-gray-100 border-b border-gray-100 text-xs">
+          {/* Assigned Delivery Partner Card */}
+          <div className="p-3.5 lg:col-span-5 flex items-center justify-between gap-3 bg-white">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-full bg-[#F8F9F7] border border-gray-200 flex items-center justify-center text-xs font-bold text-[#171717] flex-shrink-0">
+                {driverInitials(tracking.driverName)}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <p className="font-semibold text-gray-900 truncate">
+                    {tracking.driverName || 'Transport Partner'}
+                  </p>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#15803D] bg-green-50 px-1.5 py-0.5 rounded">
+                    <ShieldCheck className="w-3 h-3" /> Verified
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <span className="inline-block px-2 py-0.5 rounded bg-[#F8F9F7] border border-gray-300 font-semibold text-[11px] text-gray-900 tabular-nums tracking-tight">
+                    {tracking.vehicleNumber || 'Pending assignment'}
+                  </span>
+                  <span className="text-[11px] text-gray-500">
+                    {data.fulfilment === 'BATCH' ? 'Cluster Truck' : 'Direct Tempo'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-right flex-shrink-0">
+              <p className="text-[11px] text-gray-500 flex items-center justify-end gap-1">
+                <Phone className="w-3 h-3 text-gray-400" /> Driver Contact
+              </p>
+              {data.contactVisible && tracking.driverPhone ? (
+                <a
+                  href={`tel:${tracking.driverPhone}`}
+                  className="inline-flex items-center gap-1 font-semibold text-[#15803D] hover:underline mt-0.5 tabular-nums"
+                >
+                  {tracking.driverPhone}
+                </a>
+              ) : (
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Visible once order is accepted
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Live ETA & Distance KPIs */}
+          <div className="grid grid-cols-2 divide-x divide-gray-100 lg:col-span-4 bg-white">
+            <div className="p-3.5">
+              <p className="text-[11px] text-gray-500 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-[#15803D]" /> Estimated Arrival
+              </p>
+              <p className="text-sm font-semibold text-gray-900 mt-0.5 tabular-nums">
+                {tracking.status === 'DELIVERED'
+                  ? 'Delivered'
+                  : tracking.etaMinutes != null
+                  ? `${tracking.etaMinutes} mins`
+                  : 'Calculating'}
+              </p>
+              {routeSummary && (
+                <p className="text-[10px] text-gray-400 mt-0.5 tabular-nums">
+                  Google Route: {routeSummary.distanceKm} km
+                  {routeSummary.recalculated ? ' (Rerouted)' : ''}
+                </p>
+              )}
+            </div>
+
+            <div className="p-3.5">
+              <p className="text-[11px] text-gray-500 flex items-center gap-1">
+                <Navigation className="w-3.5 h-3.5 text-[#15803D]" /> Distance Remaining
+              </p>
+              <p className="text-sm font-semibold text-gray-900 mt-0.5 tabular-nums">
+                {tracking.distanceRemainingKm != null
+                  ? `${tracking.distanceRemainingKm.toFixed(1)} km`
+                  : '0.0 km'}
+                {tracking.speedKmh != null && tracking.speedKmh > 0
+                  ? ` · ${Math.round(tracking.speedKmh)} km/h`
+                  : ''}
+              </p>
+              <p className="text-[10px] text-gray-400 mt-0.5 tabular-nums">
+                {tracking.accuracyMeters != null
+                  ? `GPS accuracy ±${Math.round(tracking.accuracyMeters)}m`
+                  : 'Live GPS telemetry'}
+              </p>
+            </div>
+          </div>
+
+          {/* Pickup -> Drop-off Route Stops Timeline */}
+          <div className="p-3.5 lg:col-span-3 bg-[#F8F9F7]/60 flex flex-col justify-center space-y-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-[#15803D] flex-shrink-0" />
+              <span className="text-[11px] text-gray-500 flex-shrink-0">From:</span>
+              <span className="text-[11px] font-medium text-gray-900 truncate">
+                {tracking.pickupLabel || 'Farm Origin'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-sm bg-[#171717] flex-shrink-0" />
+              <span className="text-[11px] text-gray-500 flex-shrink-0">Drop:</span>
+              <span className="text-[11px] font-medium text-gray-900 truncate">
+                {tracking.dropoffLabel || 'Buyer Destination'}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Interactive GoogleMapsTracking Component */}
       <GoogleMapsTracking
@@ -530,6 +889,7 @@ export default function LiveRiderMap({
         googleMapsApiKey={googleMapsApiKey}
         followRider={followRider}
         fitToViewTrigger={fitTrigger}
+        recenterTrigger={recenterTrigger}
         zoomInTrigger={zoomInTrigger}
         zoomOutTrigger={zoomOutTrigger}
         onRouteComputed={setRouteSummary}
@@ -551,9 +911,17 @@ export default function LiveRiderMap({
             Rider ({tracking.currentLat.toFixed(3)}, {tracking.currentLng.toFixed(3)})
           </span>
         </div>
-        <span className="text-gray-500 tabular-nums">
-          {tracking.points?.length || 1} GPS checkpoints recorded
-        </span>
+        <div className="flex items-center gap-3 text-gray-500 tabular-nums">
+          {tracking.lastPingAt && (
+            <span>
+              Updated{' '}
+              {typeof tracking.ageSeconds === 'number' && tracking.ageSeconds > 2
+                ? `${tracking.ageSeconds}s ago`
+                : 'just now'}
+            </span>
+          )}
+          <span>{tracking.points?.length || 1} GPS checkpoints recorded</span>
+        </div>
       </div>
 
       {/* Rider / Farmer / Admin Broadcast & Simulation Controls */}
@@ -576,7 +944,7 @@ export default function LiveRiderMap({
               {data.canUpdateLocation && (
                 <button
                   type="button"
-                  disabled={actionBusy}
+                  disabled={actionBusy || isDeliveryCompleted}
                   onClick={toggleLiveGps}
                   className={
                     sharingGps
@@ -612,6 +980,17 @@ export default function LiveRiderMap({
             )}
           </div>
 
+          {gpsAccuracyMeters != null && gpsAccuracyMeters > 100 && (
+            <p className="text-[11px] text-amber-700 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              Poor GPS accuracy detected (±{gpsAccuracyMeters}m). Move to an open area for precise road tracking.
+            </p>
+          )}
+          {queuedUpdatesCount > 0 && (
+            <p className="text-[11px] text-amber-700">
+              {queuedUpdatesCount} GPS location update(s) buffered offline — will auto-sync on reconnect.
+            </p>
+          )}
           {gpsStatusMsg && <p className="text-[11px] text-green-700">{gpsStatusMsg}</p>}
           {actionError && <p className="text-[11px] text-red-600">{actionError}</p>}
         </div>

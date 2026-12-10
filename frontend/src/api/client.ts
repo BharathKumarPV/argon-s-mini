@@ -1,9 +1,8 @@
 import axios from 'axios';
 
-// Production builds default to a same-origin /api (see DEPLOY.md). Local dev falls back to the Express dev server.
-// Override either with VITE_API_URL.
-const API_URL =
-  import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '/api' : 'http://localhost:3000/api');
+// Same-origin /api works across Cloud Run, Express SERVE_FRONTEND, and Vite dev proxy.
+// Override with VITE_API_URL if hosting frontend on a separate domain.
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export const apiClient = axios.create({
   baseURL: API_URL,
@@ -50,9 +49,22 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-// Handle 401 globally: retry once if a newer session token appeared, otherwise clear storage & notify React auth state
+// Handle 401 globally and guard against unexpected HTML proxy/fallback responses on /api calls
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (
+      typeof response.data === 'string' &&
+      response.data.trimStart().startsWith('<')
+    ) {
+      return Promise.reject({
+        response: {
+          status: 503,
+          data: { error: 'Service is temporarily restarting. Please retry in a moment.' },
+        },
+      });
+    }
+    return response;
+  },
   (error) => {
     if (error.response?.status === 401) {
       const originalConfig = error.config as

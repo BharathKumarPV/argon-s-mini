@@ -337,4 +337,105 @@ describe('Order Delivery & Live Rider Tracking API (/api/orders/:id/tracking)', 
     expect(batchARes.body.tracking.driverPhone).toBe(batchBRes.body.tracking.driverPhone);
     expect(batchARes.body.tracking.vehicleNumber).toBe(batchBRes.body.tracking.vehicleNumber);
   });
+
+  it('completes end-to-end 9-stage live GPS delivery partner tracking lifecycle from dispatch to OTP handoff and stops tracking automatically', async () => {
+    await fakePrisma.order.create({
+      data: {
+        id: 'ord-e2e-9stage',
+        buyerId: 'u-buyer-1',
+        farmerId: 'u-farmer-1',
+        status: 'READY',
+        fulfilment: 'SINGLE',
+        totalAmount: 1850,
+      },
+    });
+
+    // 1. Customer opens live tracking when order is READY (stage 3: READY_FOR_PICKUP / partner assigned)
+    const initialRes = await request(app)
+      .get('/api/orders/ord-e2e-9stage/tracking')
+      .set('Authorization', `Bearer ${buyerTok}`);
+    expect(initialRes.status).toBe(200);
+    expect(initialRes.body.deliveryStages).toHaveLength(9);
+    expect(initialRes.body.tracking.deliveryPartnerId).toBeTruthy();
+
+    // 2. Delivery partner accepts & starts dispatch -> generates 6-digit handoff OTP and activates live GPS tracking
+    const acceptRes = await request(app)
+      .post('/api/rider/deliveries/ord-e2e-9stage/accept')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({});
+    expect(acceptRes.status).toBe(200);
+    const otpCode = acceptRes.body.deliveryOtp?.devPreviewCode as string;
+    expect(otpCode).toMatch(/^\d{6}$/);
+
+    // 3. Delivery partner streams continuous GPS updates along the road with accuracy & stage progression
+    const ping1 = await request(app)
+      .post('/api/rider/deliveries/ord-e2e-9stage/ping')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({
+        lat: 19.65,
+        lng: 73.81,
+        accuracyMeters: 11,
+        speedKmh: 45,
+        headingDeg: 172,
+        deliveryStage: 'TRAVELLING_TO_CUSTOMER',
+      });
+    expect(ping1.status).toBe(200);
+
+    // 4. Customer receives updated coordinates, accuracy, 9-stage timeline, and decreasing distance/ETA
+    const customerPoll1 = await request(app)
+      .get('/api/orders/ord-e2e-9stage/tracking')
+      .set('Authorization', `Bearer ${buyerTok}`);
+    expect(customerPoll1.status).toBe(200);
+    expect(customerPoll1.body.tracking.currentLat).toBeCloseTo(19.65, 4);
+    expect(customerPoll1.body.tracking.accuracyMeters).toBe(11);
+    expect(customerPoll1.body.tracking.deliveryStage).toBe('TRAVELLING_TO_CUSTOMER');
+    expect(customerPoll1.body.tracking.isStale).toBe(false);
+
+    // 5. Delivery partner approaches customer doorstep (< 8km -> ARRIVING / NEAR_DROP)
+    const pingNear = await request(app)
+      .post('/api/orders/ord-e2e-9stage/tracking/location')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({
+        lat: 18.55,
+        lng: 73.85,
+        accuracyMeters: 8,
+        speedKmh: 24,
+        deliveryStage: 'ARRIVING',
+      });
+    expect(pingNear.status).toBe(200);
+    expect(pingNear.body.tracking.status).toBe('NEAR_DROP');
+    expect(pingNear.body.tracking.deliveryStage).toBe('ARRIVING');
+    const pointsBeforeDuplicate = pingNear.body.tracking.points.length as number;
+
+    // 6. Sub-15m duplicate GPS jitter updates currentLat/currentLng immediately without bloating historical points
+    const jitterPing = await request(app)
+      .post('/api/orders/ord-e2e-9stage/tracking/location')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({
+        lat: 18.55002,
+        lng: 73.85002,
+        accuracyMeters: 7,
+        speedKmh: 22,
+      });
+    expect(jitterPing.status).toBe(200);
+    expect(jitterPing.body.tracking.points.length).toBe(pointsBeforeDuplicate);
+
+    // 7. Delivery partner verifies customer 6-digit OTP at doorstep -> order completes & live tracking stops
+    const verifyRes = await request(app)
+      .post('/api/orders/ord-e2e-9stage/delivery/otp/verify')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({ code: otpCode });
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.order.status).toBe('COMPLETED');
+    expect(verifyRes.body.otpVerified).toBe(true);
+
+    // 8. Further GPS pings after delivery completion are rejected with 409 LIVE_PING_STOPPED
+    const postCompletionPing = await request(app)
+      .post('/api/rider/deliveries/ord-e2e-9stage/ping')
+      .set('Authorization', `Bearer ${farmerTok}`)
+      .send({ lat: 18.5204, lng: 73.8567 });
+    expect(postCompletionPing.status).toBe(409);
+    expect(postCompletionPing.body.code).toBe('LIVE_PING_STOPPED');
+  });
 });
+

@@ -3,7 +3,7 @@ export interface User {
   name: string;
   email: string;
   mobile?: string;
-  role: 'FARMER' | 'BUYER' | 'ADMIN';
+  role: 'FARMER' | 'BUYER' | 'ADMIN' | 'RIDER';
   authProvider?: 'LOCAL' | 'GOOGLE' | 'BOTH';
   isActive: boolean;
   createdAt: string;
@@ -95,7 +95,9 @@ export interface Product {
   quantity: number;
   unit: string;
   price: number;
+  pricePaise?: number | null;
   images?: string;
+  imageUrl?: string | null;
   location: string;
   isDemo: boolean;
   isActive: boolean;
@@ -248,7 +250,15 @@ export interface Review {
   reviewer: { name: string };
 }
 
-export type OrderStatus = 'PENDING' | 'ACCEPTED' | 'PROCESSING' | 'READY' | 'COMPLETED' | 'CANCELLED';
+export type OrderStatus =
+  | 'PENDING'
+  | 'ACCEPTED'
+  | 'PROCESSING'
+  | 'READY'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED';
 export type PaymentMethod = 'UPI' | 'CARD' | 'NETBANKING';
 export type PaymentStatus = 'CREATED' | 'AUTHORIZED' | 'CAPTURED' | 'FAILED' | 'REFUNDED';
 export type OrderPaymentStatus = 'UNPAID' | 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED';
@@ -389,6 +399,25 @@ export type DeliveryTrackingStatus =
   | 'NEAR_DROP'
   | 'DELIVERED';
 
+export type NineDeliveryStage =
+  | 'ORDER_CONFIRMED'
+  | 'FARMER_PREPARING'
+  | 'READY_FOR_PICKUP'
+  | 'PARTNER_ASSIGNED'
+  | 'TRAVELLING_TO_PICKUP'
+  | 'ORDER_PICKED_UP'
+  | 'TRAVELLING_TO_CUSTOMER'
+  | 'ARRIVING'
+  | 'DELIVERED';
+
+export interface NineStageTimelineItem {
+  stage: NineDeliveryStage;
+  step: number;
+  label: string;
+  completed: boolean;
+  current: boolean;
+}
+
 export interface TrackingPoint {
   id: string;
   trackingId: string;
@@ -401,7 +430,10 @@ export interface DeliveryTracking {
   id: string;
   orderId: string;
   batchId?: string | null;
+  deliveryPartnerId?: string | null;
   status: DeliveryTrackingStatus;
+  deliveryStage?: NineDeliveryStage;
+  deliveryStages?: NineStageTimelineItem[];
   driverName?: string | null;
   driverPhone?: string | null;
   vehicleNumber?: string | null;
@@ -413,19 +445,27 @@ export interface DeliveryTracking {
   dropoffLabel?: string | null;
   currentLat: number;
   currentLng: number;
+  accuracyMeters?: number | null;
   headingDeg?: number | null;
   speedKmh?: number | null;
   distanceRemainingKm?: number | null;
   etaMinutes?: number | null;
   lastPingAt: string;
+  isLivePingActive?: boolean;
+  isStale?: boolean;
+  ageSeconds?: number;
   createdAt: string;
   updatedAt: string;
   points: TrackingPoint[];
+  /** Optional dense road waypoints so the map and marker follow realistic road geometry */
+  plannedWaypoints?: Array<{ lat: number; lng: number }>;
 }
 
 export interface OrderTrackingResponse {
   orderId: string;
   orderStatus: OrderStatus;
+  deliveryStage?: NineDeliveryStage;
+  deliveryStages?: NineStageTimelineItem[];
   fulfilment?: Fulfilment;
   quantityKg?: number | null;
   contactVisible: boolean;
@@ -438,11 +478,15 @@ export interface OrderTrackingResponse {
 export interface UpdateTrackingLocationPayload {
   lat: number;
   lng: number;
+  accuracyMeters?: number;
   headingDeg?: number;
   speedKmh?: number;
   status?: DeliveryTrackingStatus;
+  deliveryStage?: NineDeliveryStage;
+  timestamp?: string;
   driverName?: string;
   driverPhone?: string;
   vehicleNumber?: string;
 }
+
 

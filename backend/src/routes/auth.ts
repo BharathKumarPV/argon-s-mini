@@ -10,15 +10,20 @@ import {
   verifyGoogleIdToken,
   verifyGoogleOnboardingToken,
 } from '../services/googleAuthService';
+import {
+  issueOrResendOtpTx,
+  normalizeIndianPhone,
+  verifyOtpChallengeTx,
+} from '../services/otpService';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { enqueueSqliteWrite } from '../lib/sqliteQueue';
 
 const RegisterSchema = z.object({
   name: z.string().min(2),
   email: z.string().email(),
   mobile: z.string().optional(),
   password: z.string().min(6),
-  role: z.enum(['FARMER', 'BUYER']).default('FARMER'),
-  // Optional profile fields
+  role: z.enum(['FARMER', 'BUYER', 'RIDER']).default('FARMER'),
   district: z.string().optional(),
   state: z.string().optional(),
   village: z.string().optional(),
@@ -64,8 +69,23 @@ const GoogleCompleteSchema = z
     message: 'latitude and longitude must be given together',
   });
 
+const OtpRequestSchema = z.object({
+  phone: z.string().min(10).max(16),
+  purpose: z.enum(['LOGIN', 'PHONE_VERIFY']).default('LOGIN'),
+  forceResend: z.boolean().optional(),
+});
+
+const OtpVerifyLoginSchema = z.object({
+  phone: z.string().min(10).max(16),
+  code: z.string().trim().length(6),
+  name: z.string().trim().min(2).max(80).optional(),
+  role: z.enum(['BUYER', 'FARMER', 'RIDER']).default('BUYER'),
+  district: z.string().trim().min(2).max(60).optional(),
+  state: z.string().trim().min(2).max(60).optional(),
+});
+
 function buildProfileRelation(input: {
-  role: 'FARMER' | 'BUYER';
+  role: 'FARMER' | 'BUYER' | 'RIDER';
   district?: string;
   state?: string;
   village?: string;
@@ -74,7 +94,7 @@ function buildProfileRelation(input: {
   longitude?: number;
 }) {
   const { role, district, state, village, companyName, latitude, longitude } = input;
-  if (!district || !state) return {};
+  if (!district || !state || role === 'RIDER') return {};
   if (role === 'FARMER') {
     return {
       farmerProfile: {
@@ -195,6 +215,162 @@ export function createAuthRouter(env?: NodeJS.ProcessEnv): Router {
     });
   });
 
+  // POST /api/auth/otp/request - Request 6-digit Mobile OTP (10-min TTL, 60s resend cooldown)
+  router.post('/otp/request', async (req: Request, res: Response): Promise<void> => {
+    const parsed = OtpRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const issued = await enqueueSqliteWrite(async () => {
+        return prisma.$transaction(async (tx) =>
+          issueOrResendOtpTx(tx, {
+            purpose: parsed.data.purpose,
+            targetPhone: parsed.data.phone,
+            forceResend: parsed.data.forceResend,
+            env: activeEnv(),
+          })
+        );
+      }).waitPromise;
+      res.json(issued);
+    } catch (err) {
+      if (sendAuthHttpError(res, err)) return;
+      throw err;
+    }
+  });
+
+  // POST /api/auth/otp/verify - Verify 6-digit Mobile OTP and sign in or create account
+  router.post('/otp/verify', async (req: Request, res: Response): Promise<void> => {
+    const parsed = OtpVerifyLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const result = await enqueueSqliteWrite(async () => {
+        return prisma.$transaction(async (tx) => {
+          const verified = await verifyOtpChallengeTx(tx, {
+            purpose: 'LOGIN',
+            targetPhone: parsed.data.phone,
+            code: parsed.data.code,
+            env: activeEnv(),
+          });
+
+          const normPhone = normalizeIndianPhone(parsed.data.phone);
+          const digits10 = normPhone.replace(/^\+91/, '');
+          let user = await tx.user.findFirst({
+            where: {
+              OR: [{ mobile: normPhone }, { mobile: digits10 }],
+            },
+            include: { farmerProfile: true, buyerProfile: true },
+          });
+
+          if (!user) {
+            const syntheticEmail = `phone.${digits10}@kisanconnect.in`;
+            const district = parsed.data.district || 'Pune';
+            const state = parsed.data.state || 'Maharashtra';
+            user = await tx.user.create({
+              data: {
+                name: parsed.data.name || `Customer ${digits10.slice(-4)}`,
+                email: syntheticEmail,
+                mobile: normPhone,
+                phoneVerifiedAt: new Date(),
+                authProvider: 'OTP',
+                role: parsed.data.role,
+                ...buildProfileRelation({
+                  role: parsed.data.role,
+                  district,
+                  state,
+                }),
+              },
+              include: { farmerProfile: true, buyerProfile: true },
+            });
+          } else {
+            if (!user.isActive) {
+              throw new HttpError(401, 'ACCOUNT_INACTIVE', 'Account is disabled');
+            }
+            user = await tx.user.update({
+              where: { id: user.id },
+              data: {
+                mobile: normPhone,
+                phoneVerifiedAt: new Date(),
+              },
+              include: { farmerProfile: true, buyerProfile: true },
+            });
+          }
+
+          return { user, verified };
+        });
+      }).waitPromise;
+
+      const u = result.user;
+      const profile = u.role === 'FARMER' ? u.farmerProfile : u.role === 'BUYER' ? u.buyerProfile : null;
+      const loc: JwtLocation | undefined =
+        profile?.state && profile?.district
+          ? {
+              state: profile.state,
+              district: profile.district,
+              latitude: profile.latitude ?? null,
+              longitude: profile.longitude ?? null,
+              syncedAt: Date.now(),
+            }
+          : undefined;
+      const token = signToken({
+        id: u.id,
+        email: u.email,
+        role: u.role,
+        name: u.name,
+        ...(loc ? { loc } : {}),
+      });
+      res.json({
+        status: 'SIGNED_IN',
+        user: { id: u.id, name: u.name, email: u.email, mobile: u.mobile, role: u.role },
+        token,
+      });
+    } catch (err) {
+      if (sendAuthHttpError(res, err)) return;
+      throw err;
+    }
+  });
+
+  // POST /api/auth/phone/verify - Authenticated user verifies their phone number
+  router.post('/phone/verify', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+    const parsed = z
+      .object({
+        phone: z.string().min(10).max(16),
+        code: z.string().trim().length(6),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const updated = await enqueueSqliteWrite(async () => {
+        return prisma.$transaction(async (tx) => {
+          await verifyOtpChallengeTx(tx, {
+            purpose: 'PHONE_VERIFY',
+            targetPhone: parsed.data.phone,
+            code: parsed.data.code,
+            actorId: req.user!.id,
+            env: activeEnv(),
+          });
+          const normPhone = normalizeIndianPhone(parsed.data.phone);
+          return tx.user.update({
+            where: { id: req.user!.id },
+            data: { mobile: normPhone, phoneVerifiedAt: new Date() },
+            select: { id: true, name: true, email: true, mobile: true, phoneVerifiedAt: true, role: true },
+          });
+        });
+      }).waitPromise;
+      res.json({ user: updated });
+    } catch (err) {
+      if (sendAuthHttpError(res, err)) return;
+      throw err;
+    }
+  });
+
   router.post('/google', async (req: Request, res: Response): Promise<void> => {
     const parsed = GoogleAuthSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -202,30 +378,54 @@ export function createAuthRouter(env?: NodeJS.ProcessEnv): Router {
       return;
     }
 
+    const clientId = getGoogleClientId(activeEnv());
     let claims;
+
     if (parsed.data.idToken.startsWith('kc_google_chooser:')) {
+      // Reject in production, when a real GOOGLE_CLIENT_ID is configured, or when payload is not valid JSON
+      if (activeEnv().NODE_ENV === 'production' || clientId) {
+        res.status(401).json({
+          error: 'Unverified account chooser payloads are forbidden. Provide a cryptographically signed Google ID token.',
+          code: 'INVALID_GOOGLE_TOKEN',
+        });
+        return;
+      }
+      const rawJson = parsed.data.idToken.slice('kc_google_chooser:'.length).trim();
+      if (!rawJson.startsWith('{')) {
+        res.status(401).json({
+          error: 'Unverified account chooser payloads are forbidden. Provide a cryptographically signed Google ID token.',
+          code: 'INVALID_GOOGLE_TOKEN',
+        });
+        return;
+      }
       try {
-        const raw = JSON.parse(parsed.data.idToken.slice('kc_google_chooser:'.length)) as {
-          email?: string;
-          name?: string;
-        };
-        const normalizedEmail = String(raw.email || '').trim().toLowerCase();
-        if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-          res.status(400).json({ error: 'Valid Google email address is required' });
+        const parsedChooser = JSON.parse(rawJson) as { email?: unknown; name?: unknown };
+        const chooserEmail = typeof parsedChooser.email === 'string' ? parsedChooser.email.trim().toLowerCase() : '';
+        const chooserName = typeof parsedChooser.name === 'string' ? parsedChooser.name.trim() : '';
+        if (
+          !chooserEmail ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(chooserEmail) ||
+          chooserEmail.startsWith('admin@')
+        ) {
+          res.status(401).json({
+            error: 'Invalid or forbidden Google chooser account.',
+            code: 'INVALID_GOOGLE_TOKEN',
+          });
           return;
         }
-        const displayName = (raw.name || normalizedEmail.split('@')[0] || 'KisanConnect User').trim();
         claims = {
-          sub: `google-oauth-${normalizedEmail}`,
-          email: normalizedEmail,
-          name: displayName,
+          sub: `google-preview-${chooserEmail}`,
+          email: chooserEmail,
+          name: chooserName || chooserEmail.split('@')[0],
         };
       } catch {
-        res.status(400).json({ error: 'Invalid Google account chooser payload' });
+        res.status(401).json({
+          error: 'Malformed Google chooser token.',
+          code: 'INVALID_GOOGLE_TOKEN',
+        });
         return;
       }
     } else {
-      const clientId = getGoogleClientId(activeEnv());
       if (!clientId) {
         res.status(503).json({ error: 'Google sign-in is not configured on the server', code: 'GOOGLE_AUTH_NOT_CONFIGURED' });
         return;
@@ -297,7 +497,6 @@ export function createAuthRouter(env?: NodeJS.ProcessEnv): Router {
       return;
     }
 
-    // Ensure JWT secret cache is initialized cleanly when issuing onboarding tokens
     getJwtSecret();
     const pendingToken = signGoogleOnboardingToken({
       sub: claims.sub,
@@ -382,6 +581,7 @@ export function createAuthRouter(env?: NodeJS.ProcessEnv): Router {
         name: true,
         email: true,
         mobile: true,
+        phoneVerifiedAt: true,
         role: true,
         createdAt: true,
         farmerProfile: true,

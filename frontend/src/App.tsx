@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from './hooks/useAuth.tsx';
+import { LanguageProvider } from './i18n';
+import { LocationProvider } from './context/LocationContext';
+import { CartProvider } from './context/CartContext';
 import Navbar from './components/Layout/Navbar';
 import Footer from './components/Layout/Footer';
+import MobileBottomNav from './components/Layout/MobileBottomNav';
+import AddressPickerModal from './components/Location/AddressPickerModal';
+import CartDrawer from './components/Cart/CartDrawer';
+import ActiveOrderMiniBar from './components/Orders/ActiveOrderMiniBar';
 import ProtectedRoute from './components/Auth/ProtectedRoute';
 
 import HomePage from './pages/HomePage';
@@ -22,6 +29,8 @@ import FarmerDashboardPage from './pages/FarmerDashboardPage';
 import BuyerDashboardPage from './pages/BuyerDashboardPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
 import OrderTrackingPage from './pages/OrderTrackingPage';
+import CheckoutPage from './pages/CheckoutPage';
+import RiderDashboardPage from './pages/RiderDashboardPage';
 import PrivacyPolicyPage from './pages/PrivacyPolicyPage';
 import TermsOfServicePage from './pages/TermsOfServicePage';
 import NotFoundPage from './pages/NotFoundPage';
@@ -54,69 +63,88 @@ function Layout({ children }: { children: React.ReactNode }) {
         </div>
       )}
       <Navbar />
-      <main className="flex-1">{children}</main>
+      <main className="flex-1 pb-20 md:pb-0">{children}</main>
       <Footer />
+      <ActiveOrderMiniBar />
+      <MobileBottomNav />
+      <AddressPickerModal />
+      <CartDrawer />
     </div>
   );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <Layout>
-          <Routes>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="/mandi-prices" element={<MandiPricesPage />} />
-            <Route path="/mandi-prices/:id" element={<MandiDetailPage />} />
-            <Route path="/commodities" element={<CommoditiesPage />} />
-            <Route path="/commodities/:id" element={<CommodityDetailPage />} />
-            <Route path="/marketplace" element={<MarketplacePage />} />
-            <Route path="/marketplace/:id" element={<ProductDetailPage />} />
-            <Route path="/farmers/:id" element={<FarmerPublicPage />} />
-            <Route path="/price-trends" element={<PriceTrendsPage />} />
-            <Route path="/mandi-compare" element={<MandiComparePage />} />
-            <Route path="/mandi-map" element={<MandiMapPage />} />
-            <Route path="/privacy" element={<PrivacyPolicyPage />} />
-            <Route path="/terms" element={<TermsOfServicePage />} />
-            <Route
-              path="/orders/:id/track"
-              element={
-                <ProtectedRoute roles={['FARMER', 'BUYER', 'ADMIN']}>
-                  <OrderTrackingPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/farmer-dashboard"
-              element={
-                <ProtectedRoute roles={['FARMER', 'ADMIN']}>
-                  <FarmerDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/buyer-dashboard"
-              element={
-                <ProtectedRoute roles={['BUYER', 'ADMIN']}>
-                  <BuyerDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin-dashboard"
-              element={
-                <ProtectedRoute roles={['ADMIN']}>
-                  <AdminDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<NotFoundPage />} />
-          </Routes>
-        </Layout>
-      </BrowserRouter>
-    </AuthProvider>
+    <LanguageProvider>
+      <AuthProvider>
+        <LocationProvider>
+          <CartProvider>
+            <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+              <Layout>
+                <Routes>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/mandi-prices" element={<MandiPricesPage />} />
+                  <Route path="/mandi-prices/:id" element={<MandiDetailPage />} />
+                  <Route path="/commodities" element={<CommoditiesPage />} />
+                  <Route path="/commodities/:id" element={<CommodityDetailPage />} />
+                  <Route path="/marketplace" element={<MarketplacePage />} />
+                  <Route path="/marketplace/:id" element={<ProductDetailPage />} />
+                  <Route path="/checkout" element={<CheckoutPage />} />
+                  <Route path="/farmers/:id" element={<FarmerPublicPage />} />
+                  <Route path="/price-trends" element={<PriceTrendsPage />} />
+                  <Route path="/mandi-compare" element={<MandiComparePage />} />
+                  <Route path="/mandi-map" element={<MandiMapPage />} />
+                  <Route path="/privacy" element={<PrivacyPolicyPage />} />
+                  <Route path="/terms" element={<TermsOfServicePage />} />
+                  <Route
+                    path="/orders/:id/track"
+                    element={
+                      <ProtectedRoute roles={['FARMER', 'BUYER', 'RIDER', 'ADMIN']}>
+                        <OrderTrackingPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/rider"
+                    element={
+                      <ProtectedRoute roles={['FARMER', 'RIDER', 'ADMIN']}>
+                        <RiderDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/farmer-dashboard"
+                    element={
+                      <ProtectedRoute roles={['FARMER', 'ADMIN']}>
+                        <FarmerDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/buyer-dashboard"
+                    element={
+                      <ProtectedRoute roles={['BUYER', 'ADMIN']}>
+                        <BuyerDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin-dashboard"
+                    element={
+                      <ProtectedRoute roles={['ADMIN']}>
+                        <AdminDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </Layout>
+            </BrowserRouter>
+          </CartProvider>
+        </LocationProvider>
+      </AuthProvider>
+    </LanguageProvider>
   );
 }

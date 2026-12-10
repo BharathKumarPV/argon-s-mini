@@ -145,3 +145,21 @@
   border-radius: 0.75rem;
   z-index: 0;
 }
+
+/* Safe-area & dynamic viewport utilities for mobile notches, home indicator & keyboard */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.min-h-dvh-screen {
+  min-height: 100dvh;
+}
+

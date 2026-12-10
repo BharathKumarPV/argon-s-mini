@@ -1,9 +1,18 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
+import jwt from 'jsonwebtoken';
 import { prisma } from '../lib/prisma';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { haversineKm, resolveLocation, LatLng } from '../lib/geo';
 import { enqueueSqliteWrite } from '../lib/sqliteQueue';
+import { getJwtSecret } from '../config/env';
+import {
+  trackingHub,
+  NINE_DELIVERY_STAGES,
+  NineDeliveryStage,
+  resolveNineDeliveryStage,
+  buildNineStageTimeline,
+} from '../services/trackingHub';
 
 const router = Router();
 
@@ -107,21 +116,6 @@ async function runTrackingTx<T>(fn: (tx: TrackingPrismaClient) => Promise<T>): P
   return enqueueSqliteWrite(exec).waitPromise;
 }
 
-// Optional SSE listeners for non-serverless environments
-const sseClients = new Map<string, Set<Response>>();
-
-function broadcastTrackingUpdate(orderId: string, payload: unknown): void {
-  const listeners = sseClients.get(orderId);
-  if (!listeners || listeners.size === 0) return;
-  const data = `data: ${JSON.stringify(payload)}\n\n`;
-  for (const res of listeners) {
-    try {
-      res.write(data);
-    } catch {
-      listeners.delete(res);
-    }
-  }
-}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -383,6 +377,7 @@ async function ensureTrackingRecord(order: {
   }
 }
 
+
 function formatTrackingPayload(
   tracking: NonNullable<Awaited<ReturnType<typeof ensureTrackingRecord>>>,
   order: {
@@ -392,6 +387,7 @@ function formatTrackingPayload(
     lastMile?: string | null;
     buyerId: string;
     farmerId: string;
+    riderId?: string | null;
     batchId?: string | null;
     buyer?: { id: string; name: string } | null;
     farmer?: { id: string; name: string } | null;
@@ -414,10 +410,25 @@ function formatTrackingPayload(
       ? 100
       : Math.min(99, Math.max(0, Math.round(((totalRouteKm - distanceRemainingKm) / totalRouteKm) * 100)));
 
+  const meta = trackingHub.getTelemetryMeta(order.id);
+  const deliveryStage = resolveNineDeliveryStage(
+    order.status,
+    tracking.status,
+    progressPct,
+    meta?.deliveryStage ?? null
+  );
+  const deliveryStages = buildNineStageTimeline(deliveryStage);
+
+  const lastPingMs = tracking.lastPingAt ? new Date(tracking.lastPingAt).getTime() : Date.now();
+  const ageSeconds = Math.max(0, Math.round((Date.now() - lastPingMs) / 1000));
+  const isStale = tracking.status !== 'DELIVERED' && ageSeconds > 90;
+
   return {
     initialized: true,
     orderId: order.id,
     orderStatus: order.status,
+    deliveryStage,
+    deliveryStages,
     fulfilment: order.fulfilment,
     contactVisible: showFullContact,
     canUpdateLocation,
@@ -438,7 +449,14 @@ function formatTrackingPayload(
       id: tracking.id,
       orderId: tracking.orderId,
       batchId: tracking.batchId ?? null,
+      deliveryPartnerId:
+        order.riderId ??
+        meta?.deliveryPartnerId ??
+        (tracking as { deliveredByUserId?: string | null }).deliveredByUserId ??
+        order.farmerId,
       status: tracking.status as TrackingStatus,
+      deliveryStage,
+      deliveryStages,
       driverName: tracking.driverName,
       driverPhone: maskDriverPhone(tracking.driverPhone, showFullContact),
       vehicleNumber: tracking.vehicleNumber,
@@ -466,6 +484,12 @@ function formatTrackingPayload(
       },
       headingDeg: tracking.headingDeg,
       speedKmh: tracking.speedKmh,
+      accuracyMeters: meta?.accuracyMeters ?? null,
+      isLivePingActive:
+        (tracking as { isLivePingActive?: boolean }).isLivePingActive ??
+        tracking.status !== 'DELIVERED',
+      isStale,
+      ageSeconds,
       totalRouteKm,
       distanceRemainingKm,
       etaMinutes,
@@ -480,7 +504,7 @@ function formatTrackingPayload(
         lng: pt.lng,
         recordedAt: pt.recordedAt,
       })),
-      plannedWaypoints: interpolateWaypoints(pickup, dropoff, 6),
+      plannedWaypoints: interpolateWaypoints(pickup, dropoff, 18),
     },
   };
 }
@@ -503,28 +527,30 @@ router.get('/:id/tracking', authenticate, async (req: AuthRequest, res: Response
   }
 
   const isAdmin = req.user!.role === 'ADMIN';
-  if (order.buyerId !== req.user!.id && order.farmerId !== req.user!.id && !isAdmin) {
+  const isRider = req.user!.role === 'RIDER';
+  if (order.buyerId !== req.user!.id && order.farmerId !== req.user!.id && !isAdmin && !isRider) {
     res.status(403).json({ error: 'Access denied' });
     return;
   }
 
   const isOrderFarmer = req.user!.id === order.farmerId && req.user!.role === 'FARMER';
-  const canUpdateLocation = (isOrderFarmer || isAdmin) && order.status !== 'CANCELLED';
-  const canSimulate = order.status !== 'CANCELLED';
-  const showFullContact = isAdmin || CONTACT_VISIBLE.includes(order.status);
+  const canUpdateLocation = (isOrderFarmer || isAdmin || isRider) && order.status !== 'CANCELLED';
+  const canSimulate = order.status !== 'CANCELLED' && process.env.NODE_ENV !== 'production';
+  const showFullContact = isAdmin || isRider || CONTACT_VISIBLE.includes(order.status) || order.status === 'OUT_FOR_DELIVERY';
 
   let existing = await prisma.deliveryTracking.findUnique({
     where: { orderId: order.id },
     include: { points: { orderBy: { recordedAt: 'asc' } } },
   });
 
-  if (!existing && AUTO_INIT_STATUSES.includes(order.status)) {
+  if (!existing && (AUTO_INIT_STATUSES.includes(order.status) || order.status === 'OUT_FOR_DELIVERY')) {
     existing = await ensureTrackingRecord(order);
   }
 
   if (!existing) {
     const { pickupCoords, dropoffCoords, pickupLabel, dropoffLabel } = await resolveOrderLocations(prisma, order);
     const totalRouteKm = Math.max(0.5, round2(haversineKm(pickupCoords, dropoffCoords)));
+    const previewStage = resolveNineDeliveryStage(order.status, 'ASSIGNED', 0, null);
     res.json({
       initialized: false,
       orderId: order.id,
@@ -549,7 +575,10 @@ router.get('/:id/tracking', authenticate, async (req: AuthRequest, res: Response
         id: null,
         orderId: order.id,
         batchId: order.batchId ?? null,
+        deliveryPartnerId: null,
         status: 'ASSIGNED' as TrackingStatus,
+        deliveryStage: previewStage,
+        deliveryStages: buildNineStageTimeline(previewStage),
         driverName: 'Pending Dispatch Assignment',
         driverPhone: maskDriverPhone('9876543210', false),
         vehicleNumber: 'Awaiting acceptance',
@@ -566,6 +595,10 @@ router.get('/:id/tracking', authenticate, async (req: AuthRequest, res: Response
         current: { lat: pickupCoords.lat, lng: pickupCoords.lng },
         headingDeg: computeHeadingDeg(pickupCoords, dropoffCoords),
         speedKmh: 0,
+        accuracyMeters: null,
+        isLivePingActive: false,
+        isStale: false,
+        ageSeconds: 0,
         totalRouteKm,
         distanceRemainingKm: totalRouteKm,
         etaMinutes: computeEtaMinutes(totalRouteKm, 38, 'ASSIGNED'),
@@ -574,7 +607,7 @@ router.get('/:id/tracking', authenticate, async (req: AuthRequest, res: Response
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
         points: [{ id: 'preview-origin', trackingId: 'preview', lat: pickupCoords.lat, lng: pickupCoords.lng, recordedAt: order.createdAt }],
-        plannedWaypoints: interpolateWaypoints(pickupCoords, dropoffCoords, 6),
+        plannedWaypoints: interpolateWaypoints(pickupCoords, dropoffCoords, 18),
       },
     });
     return;
@@ -583,21 +616,30 @@ router.get('/:id/tracking', authenticate, async (req: AuthRequest, res: Response
   res.json(formatTrackingPayload(existing, order, showFullContact, canUpdateLocation, canSimulate));
 });
 
+const NINE_STAGE_ENUM = NINE_DELIVERY_STAGES.map((s) => s.stage) as [NineDeliveryStage, ...NineDeliveryStage[]];
+
 const LocationUpdateSchema = z.object({
   lat: z.number().finite().min(-90, 'lat must be >= -90').max(90, 'lat must be <= 90'),
   lng: z.number().finite().min(-180, 'lng must be >= -180').max(180, 'lng must be <= 180'),
+  accuracyMeters: z.number().finite().min(0).max(5000).optional(),
   headingDeg: z.number().finite().min(0).max(360).optional(),
   speedKmh: z.number().finite().min(0).max(200).optional(),
+  timestamp: z.union([z.string(), z.number()]).optional(),
   status: z.enum(TRACKING_STATUSES).optional(),
+  deliveryStage: z.enum(NINE_STAGE_ENUM).optional(),
   driverName: z.string().trim().min(2).max(80).optional(),
   driverPhone: z.string().trim().min(6).max(20).optional(),
   vehicleNumber: z.string().trim().min(4).max(24).optional(),
 });
 
-// POST /api/orders/:id/tracking/location
-router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+async function applyVerifiedLocationUpdate(params: {
+  orderId: string;
+  actor: { id: string; role: string };
+  input: z.infer<typeof LocationUpdateSchema>;
+}) {
+  const { orderId, actor, input } = params;
   const order = await prisma.order.findUnique({
-    where: { id: req.params.id },
+    where: { id: orderId },
     include: {
       buyer: { select: { id: true, name: true } },
       farmer: { select: { id: true, name: true } },
@@ -607,36 +649,34 @@ router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res
   });
 
   if (!order) {
-    res.status(404).json({ error: 'Order not found' });
-    return;
+    return { status: 404, body: { error: 'Order not found' } };
   }
 
-  const isAdmin = req.user!.role === 'ADMIN';
-  const isOrderFarmer = req.user!.id === order.farmerId && req.user!.role === 'FARMER';
-  if (!isOrderFarmer && !isAdmin) {
-    res.status(403).json({ error: 'Only the assigned farmer, rider, or admin can publish live GPS coordinates' });
-    return;
+  const isAdmin = actor.role === 'ADMIN';
+  const isOrderFarmer = actor.id === order.farmerId && actor.role === 'FARMER';
+  const isRider = actor.role === 'RIDER';
+  if (!isOrderFarmer && !isAdmin && !isRider) {
+    return {
+      status: 403,
+      body: { error: 'Only the assigned farmer, rider, or admin can publish live GPS coordinates' },
+    };
   }
 
   if (order.status === 'CANCELLED') {
-    res.status(409).json({ error: 'Cannot update delivery tracking on a cancelled order' });
-    return;
-  }
-
-  const parsed = LocationUpdateSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
-    return;
+    return {
+      status: 409,
+      body: { error: 'Cannot update delivery tracking on a cancelled order', code: 'ORDER_CANCELLED' },
+    };
   }
 
   const tracking = await ensureTrackingRecord(order);
   if (!tracking) {
-    res.status(500).json({ error: 'Could not initialize delivery tracking' });
-    return;
+    return { status: 500, body: { error: 'Could not initialize delivery tracking' } };
   }
 
-  const { lat, lng, speedKmh, driverName, driverPhone, vehicleNumber } = parsed.data;
-  const { refreshed, effectiveOrderStatus } = await runTrackingTx(async (tx) => {
+  const { lat, lng, accuracyMeters, speedKmh, deliveryStage, driverName, driverPhone, vehicleNumber } = input;
+
+  const { refreshed, effectiveOrderStatus, nextStatus } = await runTrackingTx(async (tx) => {
     const latestTracking =
       (await tx.deliveryTracking.findUnique({
         where: { id: tracking.id },
@@ -647,30 +687,54 @@ router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res
     const prevPos: LatLng = { lat: latestTracking.currentLat, lng: latestTracking.currentLng };
     const nextPos: LatLng = { lat: round5(lat), lng: round5(lng) };
     const distKm = round2(haversineKm(nextPos, dropoff));
+    const movedKm = haversineKm(prevPos, nextPos);
 
-    let nextStatus: TrackingStatus = parsed.data.status ?? (latestTracking.status as TrackingStatus);
-    if (!parsed.data.status) {
-      if (distKm <= 0.15) nextStatus = 'DELIVERED';
-      else if (distKm <= 2.5) nextStatus = 'NEAR_DROP';
-      else if (nextStatus === 'ASSIGNED') nextStatus = 'IN_TRANSIT';
+    let resolvedStatus: TrackingStatus = input.status ?? (latestTracking.status as TrackingStatus);
+    if (!input.status) {
+      if (deliveryStage === 'ORDER_DELIVERED' || distKm <= 0.15) resolvedStatus = 'DELIVERED';
+      else if (deliveryStage === 'ARRIVING' || distKm <= 2.5) resolvedStatus = 'NEAR_DROP';
+      else if (deliveryStage === 'ORDER_PICKED_UP') resolvedStatus = 'PICKED_UP';
+      else if (resolvedStatus === 'ASSIGNED') resolvedStatus = 'IN_TRANSIT';
     }
 
-    const resolvedSpeed = nextStatus === 'DELIVERED' ? 0 : (speedKmh ?? latestTracking.speedKmh ?? 40);
+    const resolvedSpeed =
+      resolvedStatus === 'DELIVERED' ? 0 : (speedKmh ?? latestTracking.speedKmh ?? 40);
     const resolvedHeading =
-      parsed.data.headingDeg ??
+      input.headingDeg ??
       (Math.abs(nextPos.lat - prevPos.lat) > 1e-5 || Math.abs(nextPos.lng - prevPos.lng) > 1e-5
         ? computeHeadingDeg(prevPos, nextPos)
         : latestTracking.headingDeg);
-    const etaMinutes = computeEtaMinutes(nextStatus === 'DELIVERED' ? 0 : distKm, resolvedSpeed, nextStatus);
+    const etaMinutes = computeEtaMinutes(
+      resolvedStatus === 'DELIVERED' ? 0 : distKm,
+      resolvedSpeed,
+      resolvedStatus
+    );
 
-    await tx.trackingPoint.create({
-      data: {
-        trackingId: latestTracking.id,
-        lat: nextPos.lat,
-        lng: nextPos.lng,
-        recordedAt: new Date(),
-      },
-    });
+    // Retention & storage policy: always update latest location on DeliveryTracking,
+    // and only insert a historical TrackingPoint when meaningful movement (>= 15m), status change,
+    // or initial trail (< 2 points) occurs.
+    const existingPoints = latestTracking.points ?? [];
+    const lastRecordedPt = existingPoints[existingPoints.length - 1];
+    const elapsedSinceLastPtMs = lastRecordedPt
+      ? Date.now() - new Date(lastRecordedPt.recordedAt).getTime()
+      : Number.POSITIVE_INFINITY;
+    const statusChanged = resolvedStatus !== latestTracking.status;
+
+    if (
+      existingPoints.length < 2 ||
+      statusChanged ||
+      movedKm >= 0.015 ||
+      elapsedSinceLastPtMs >= 10_000
+    ) {
+      await tx.trackingPoint.create({
+        data: {
+          trackingId: latestTracking.id,
+          lat: nextPos.lat,
+          lng: nextPos.lng,
+          recordedAt: new Date(),
+        },
+      });
+    }
 
     await tx.deliveryTracking.update({
       where: { id: latestTracking.id },
@@ -679,9 +743,10 @@ router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res
         currentLng: nextPos.lng,
         headingDeg: resolvedHeading,
         speedKmh: resolvedSpeed,
-        distanceRemainingKm: nextStatus === 'DELIVERED' ? 0 : distKm,
+        distanceRemainingKm: resolvedStatus === 'DELIVERED' ? 0 : distKm,
         etaMinutes,
-        status: nextStatus,
+        status: resolvedStatus,
+        isLivePingActive: resolvedStatus !== 'DELIVERED',
         lastPingAt: new Date(),
         ...(driverName ? { driverName } : {}),
         ...(driverPhone ? { driverPhone } : {}),
@@ -689,9 +754,12 @@ router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res
       },
     });
 
-    // Automatically complete READY order when delivery reaches DELIVERED
+    // Automatically complete READY / OUT_FOR_DELIVERY order when delivery reaches DELIVERED
     let nextOrderStatus = order.status;
-    if (nextStatus === 'DELIVERED' && order.status === 'READY') {
+    if (
+      resolvedStatus === 'DELIVERED' &&
+      (order.status === 'READY' || order.status === 'OUT_FOR_DELIVERY')
+    ) {
       await tx.order.update({ where: { id: order.id }, data: { status: 'COMPLETED' } });
       nextOrderStatus = 'COMPLETED';
     }
@@ -701,19 +769,67 @@ router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res
       include: { points: { orderBy: { recordedAt: 'asc' } } },
     });
 
-    return { refreshed: updated, effectiveOrderStatus: nextOrderStatus };
+    return {
+      refreshed: updated,
+      effectiveOrderStatus: nextOrderStatus,
+      nextStatus: resolvedStatus,
+    };
   });
 
-  const showFullContact = isAdmin || CONTACT_VISIBLE.includes(effectiveOrderStatus);
+  trackingHub.setTelemetryMeta(order.id, {
+    deliveryPartnerId: actor.id,
+    ...(accuracyMeters !== undefined ? { accuracyMeters } : {}),
+    ...(deliveryStage ? { deliveryStage } : {}),
+    driverOnline: nextStatus !== 'DELIVERED',
+    lastUpdatedEpochMs: Date.now(),
+  });
+
+  const showFullContact =
+    isAdmin || isRider || CONTACT_VISIBLE.includes(effectiveOrderStatus) || effectiveOrderStatus === 'OUT_FOR_DELIVERY';
   const payload = formatTrackingPayload(
     refreshed!,
     { ...order, status: effectiveOrderStatus },
     showFullContact,
     true,
-    true
+    process.env.NODE_ENV !== 'production'
   );
-  broadcastTrackingUpdate(order.id, payload);
-  res.json(payload);
+
+  trackingHub.broadcastOrderTracking(
+    order.id,
+    nextStatus === 'DELIVERED' ? 'tracking:completed' : 'tracking:location_updated',
+    payload
+  );
+
+  return { status: 200, body: payload };
+}
+
+// Register WebSocket location update handler so drivers can stream coordinates directly over WS
+trackingHub.registerLocationUpdateHandler(async ({ orderId, user, data }) => {
+  const parsed = LocationUpdateSchema.safeParse(data);
+  if (!parsed.success) return null;
+  const result = await applyVerifiedLocationUpdate({
+    orderId,
+    actor: { id: user.id, role: user.role },
+    input: parsed.data,
+  });
+  return result.body;
+});
+
+// POST /api/orders/:id/tracking/location
+router.post('/:id/tracking/location', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+  const parsed = LocationUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+    return;
+  }
+
+  const result = await applyVerifiedLocationUpdate({
+    orderId: req.params.id,
+    actor: { id: req.user!.id, role: req.user!.role },
+    input: parsed.data,
+  });
+
+  res.status(result.status).json(result.body);
 });
 
 const SimulateStepSchema = z.object({
@@ -722,6 +838,15 @@ const SimulateStepSchema = z.object({
 
 // POST /api/orders/:id/tracking/simulate-step
 router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+  // PHASE 0 SECURITY HOTFIX: Disable simulated tracking endpoints in production
+  if (process.env.NODE_ENV === 'production') {
+    res.status(403).json({
+      error: 'Simulated delivery tracking is disabled in production.',
+      code: 'SIMULATION_DISABLED_IN_PRODUCTION',
+    });
+    return;
+  }
+
   const order = await prisma.order.findUnique({
     where: { id: req.params.id },
     include: {
@@ -738,7 +863,8 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
   }
 
   const isAdmin = req.user!.role === 'ADMIN';
-  if (order.buyerId !== req.user!.id && order.farmerId !== req.user!.id && !isAdmin) {
+  const isRider = req.user!.role === 'RIDER';
+  if (order.buyerId !== req.user!.id && order.farmerId !== req.user!.id && !isAdmin && !isRider) {
     res.status(403).json({ error: 'Access denied' });
     return;
   }
@@ -757,7 +883,7 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
     return;
   }
 
-  const { refreshed, effectiveOrderStatus } = await runTrackingTx(async (tx) => {
+  const { refreshed, effectiveOrderStatus, nextStatus } = await runTrackingTx(async (tx) => {
     const tracking =
       (await tx.deliveryTracking.findUnique({
         where: { id: initialTracking.id },
@@ -792,14 +918,21 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
       'NEAR_DROP',
       'DELIVERED',
     ];
-    const nextStatus = statusByIndex[Math.min(nextIdx, statusByIndex.length - 1)];
-    const distKm = nextStatus === 'DELIVERED' ? 0 : round2(haversineKm(nextPos, dropoff));
-    const speedKmh = nextStatus === 'DELIVERED' ? 0 : nextStatus === 'ASSIGNED' ? 25 : nextStatus === 'NEAR_DROP' ? 28 : 46;
+    const resolvedStatus = statusByIndex[Math.min(nextIdx, statusByIndex.length - 1)];
+    const distKm = resolvedStatus === 'DELIVERED' ? 0 : round2(haversineKm(nextPos, dropoff));
+    const speedKmh =
+      resolvedStatus === 'DELIVERED'
+        ? 0
+        : resolvedStatus === 'ASSIGNED'
+        ? 25
+        : resolvedStatus === 'NEAR_DROP'
+        ? 28
+        : 46;
     const headingDeg =
-      nextStatus === 'DELIVERED'
+      resolvedStatus === 'DELIVERED'
         ? computeHeadingDeg(prevPos, dropoff)
         : computeHeadingDeg(nextPos, lookaheadPos);
-    const etaMinutes = computeEtaMinutes(distKm, speedKmh, nextStatus);
+    const etaMinutes = computeEtaMinutes(distKm, speedKmh, resolvedStatus);
 
     await tx.trackingPoint.create({
       data: {
@@ -819,13 +952,17 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
         speedKmh,
         distanceRemainingKm: distKm,
         etaMinutes,
-        status: nextStatus,
+        status: resolvedStatus,
+        isLivePingActive: resolvedStatus !== 'DELIVERED',
         lastPingAt: new Date(),
       },
     });
 
     let nextOrderStatus = order.status;
-    if (nextStatus === 'DELIVERED' && order.status === 'READY') {
+    if (
+      resolvedStatus === 'DELIVERED' &&
+      (order.status === 'READY' || order.status === 'OUT_FOR_DELIVERY')
+    ) {
       await tx.order.update({ where: { id: order.id }, data: { status: 'COMPLETED' } });
       nextOrderStatus = 'COMPLETED';
     }
@@ -840,12 +977,13 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
       updated.points = [updated.points[updated.points.length - 1]];
     }
 
-    return { refreshed: updated, effectiveOrderStatus: nextOrderStatus };
+    return { refreshed: updated, effectiveOrderStatus: nextOrderStatus, nextStatus: resolvedStatus };
   });
 
   const isOrderFarmer = req.user!.id === order.farmerId && req.user!.role === 'FARMER';
-  const canUpdateLocation = isOrderFarmer || isAdmin;
-  const showFullContact = isAdmin || CONTACT_VISIBLE.includes(effectiveOrderStatus);
+  const canUpdateLocation = isOrderFarmer || isAdmin || isRider;
+  const showFullContact =
+    isAdmin || isRider || CONTACT_VISIBLE.includes(effectiveOrderStatus) || effectiveOrderStatus === 'OUT_FOR_DELIVERY';
   const payload = formatTrackingPayload(
     refreshed!,
     { ...order, status: effectiveOrderStatus },
@@ -853,19 +991,49 @@ router.post('/:id/tracking/simulate-step', authenticate, async (req: AuthRequest
     canUpdateLocation,
     true
   );
-  broadcastTrackingUpdate(order.id, payload);
+
+  trackingHub.broadcastOrderTracking(
+    order.id,
+    nextStatus === 'DELIVERED' ? 'tracking:completed' : 'tracking:location_updated',
+    payload
+  );
   res.json(payload);
 });
 
-// GET /api/orders/:id/tracking/stream (optional SSE fallback on non-serverless hosts)
-router.get('/:id/tracking/stream', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+// GET /api/orders/:id/tracking/stream (Authenticated SSE stream supporting Bearer header OR ?token= query param)
+router.get('/:id/tracking/stream', async (req: AuthRequest, res: Response): Promise<void> => {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const rawToken = bearerToken || queryToken;
+
+  if (!rawToken) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  let user: { id: string; email: string; role: string; name: string };
+  try {
+    user = jwt.verify(rawToken, getJwtSecret()) as {
+      id: string;
+      email: string;
+      role: string;
+      name: string;
+    };
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' });
+    return;
+  }
+
   const order = await prisma.order.findUnique({ where: { id: req.params.id } });
   if (!order) {
     res.status(404).json({ error: 'Order not found' });
     return;
   }
-  const isAdmin = req.user!.role === 'ADMIN';
-  if (order.buyerId !== req.user!.id && order.farmerId !== req.user!.id && !isAdmin) {
+
+  const isAdmin = user.role === 'ADMIN';
+  const isRider = user.role === 'RIDER';
+  if (order.buyerId !== user.id && order.farmerId !== user.id && !isAdmin && !isRider) {
     res.status(403).json({ error: 'Access denied' });
     return;
   }
@@ -875,17 +1043,11 @@ router.get('/:id/tracking/stream', authenticate, async (req: AuthRequest, res: R
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  let set = sseClients.get(order.id);
-  if (!set) {
-    set = new Set();
-    sseClients.set(order.id, set);
-  }
-  set.add(res);
-
+  const unsubscribe = trackingHub.addSseClient(order.id, res);
   req.on('close', () => {
-    set?.delete(res);
-    if (set && set.size === 0) sseClients.delete(order.id);
+    unsubscribe();
   });
 });
 
 export default router;
+

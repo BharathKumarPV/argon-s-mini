@@ -8,7 +8,9 @@ import {
   getPublicGatewayConfig,
   InitiatePaymentSchema,
   initiateOrderPayment,
+  PaymentMethod,
   processPaymentWebhook,
+  retryPaymentAttempt,
   SimulateTestPaymentSchema,
   simulateTestPaymentAuthorization,
   VerifyPaymentSchema,
@@ -80,6 +82,22 @@ export function createPaymentsRouter(env?: NodeJS.ProcessEnv): Router {
     }
   });
 
+  // POST /api/payments/:paymentId/retry (Review Item #6: per-attempt independent gatewayOrderId)
+  router.post('/:paymentId/retry', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const method = req.body?.method as PaymentMethod | undefined;
+      const result = await retryPaymentAttempt(
+        req.params.paymentId,
+        { id: req.user!.id, role: req.user!.role },
+        method,
+        env
+      );
+      res.status(201).json(result);
+    } catch (e) {
+      sendPaymentError(res, e);
+    }
+  });
+
   // POST /api/payments/:paymentId/simulate (Test Gateway authorization returning HMAC signature for /verify)
   router.post('/:paymentId/simulate', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
     const parsed = SimulateTestPaymentSchema.safeParse(req.body ?? {});
@@ -130,12 +148,13 @@ export function createPaymentsRouter(env?: NodeJS.ProcessEnv): Router {
     }
   });
 
-  // POST /api/payments/webhook (HMAC-signed idempotent webhook callback)
+  // POST /api/payments/webhook (HMAC-signed idempotent webhook callback with x-razorpay-event-id deduplication)
   router.post('/webhook', async (req: RawBodyRequest, res: Response): Promise<void> => {
     const sig = req.header('x-kc-payment-signature') ?? req.header('x-razorpay-signature');
+    const eventId = req.header('x-razorpay-event-id') ?? req.header('x-kc-event-id');
     const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
     try {
-      const result = await processPaymentWebhook(rawBody, sig, req.body, env);
+      const result = await processPaymentWebhook(rawBody, sig, req.body, env, eventId);
       res.json(result);
     } catch (e) {
       sendPaymentError(res, e);

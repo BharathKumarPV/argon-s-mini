@@ -3,7 +3,7 @@ import { useAuth } from '../../hooks/useAuth';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
-  roles?: Array<'FARMER' | 'BUYER' | 'ADMIN'>;
+  roles?: Array<'FARMER' | 'BUYER' | 'ADMIN' | 'RIDER'>;
 }
 
 export default function ProtectedRoute({ children, roles }: ProtectedRouteProps) {

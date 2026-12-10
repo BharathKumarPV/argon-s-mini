@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronUp, CreditCard, Navigation, Phone } from 'lucide-react';
+import { ChevronDown, ChevronUp, CreditCard, Navigation, Phone, RotateCcw, Truck } from 'lucide-react';
 import { ordersApi } from '../../api/orders';
-import { apiError } from '../../api/client';
+import apiClient, { apiError } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { rupeesFromPaise, shortDate, stripDemoTag } from '../../lib/format';
 import ErrorState from '../UI/ErrorState';
@@ -39,6 +39,8 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
   const [open, setOpen] = useState<string | null>(null);
   const [detail, setDetail] = useState<Order | null>(null);
   const [reviewing, setReviewing] = useState<string | null>(null);
+  const [returningOrderId, setReturningOrderId] = useState<string | null>(null);
+  const [returnReason, setReturnReason] = useState('Quality issue upon inspection');
   const [payingOrder, setPayingOrder] = useState<Order | null>(null);
 
   const load = useCallback(() => {
@@ -68,6 +70,28 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
     } finally { setBusyId(null); }
   };
 
+  const handleSubmitReturn = async (o: Order) => {
+    const firstItem = o.items?.[0];
+    if (!firstItem) return;
+    setBusyId(o.id);
+    setMsg(null);
+    try {
+      await apiClient.post(`/orders/${o.id}/return`, {
+        orderItemId: firstItem.id,
+        quantityReturned: firstItem.quantity,
+        reason: returnReason.trim() || 'Produce quality mismatch',
+      });
+      setReturningOrderId(null);
+      setMsg({ id: o.id, text: 'Return request submitted for farmer QC review.' });
+      load();
+      onChanged?.();
+    } catch (e) {
+      setMsg({ id: o.id, text: apiError(e, 'Could not submit return request.').message });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="card p-5">
       <h2 className="font-semibold mb-4">{title}</h2>
@@ -91,10 +115,18 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
               o.paymentStatus !== 'PAID' &&
               o.paymentStatus !== 'REFUNDED';
             const canTrack = o.status !== 'CANCELLED';
+            const canReturn =
+              user?.role === 'BUYER' &&
+              (o.status === 'COMPLETED' || o.status === 'DELIVERED') &&
+              Boolean(item?.id);
+            const canDispatchAsFarmer =
+              user?.role === 'FARMER' &&
+              (o.status === 'READY' || o.status === 'ACCEPTED' || o.status === 'PROCESSING' || o.status === 'OUT_FOR_DELIVERY');
+
             return (
               <div key={o.id} className="py-2 border-b border-gray-100 last:border-0">
-                <div className="flex items-center justify-between gap-2">
-                  <button className="text-left min-w-0" onClick={() => toggle(o)}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <button className="text-left min-w-0 flex-1" onClick={() => toggle(o)}>
                     <p className="text-sm font-medium text-gray-900 truncate">
                       {stripDemoTag(item?.product?.title) || `Order #${o.id.slice(-8)}`}
                     </p>
@@ -103,7 +135,7 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
                       {o.fulfilment === 'BATCH' && ' · pooled'}
                     </p>
                   </button>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
                     <span className={`badge text-xs ${pBadge.className}`}>{pBadge.label}</span>
                     <span className={`badge text-xs ${orderBadge(o.status)}`}>{o.status}</span>
                     {open === o.id ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
@@ -117,7 +149,7 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
                   </p>
                 )}
 
-                {(actions.length > 0 || canPay || canTrack || (o.status === 'COMPLETED' && !iReviewed)) && (
+                {(actions.length > 0 || canPay || canTrack || canReturn || canDispatchAsFarmer || (o.status === 'COMPLETED' && !iReviewed)) && (
                   <div className="flex flex-wrap gap-2 mt-2">
                     {canPay && (
                       <button
@@ -138,6 +170,15 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
                         {a.label}
                       </button>
                     ))}
+                    {canDispatchAsFarmer && (
+                      <Link
+                        to="/rider"
+                        className="btn-secondary text-xs inline-flex items-center gap-1"
+                      >
+                        <Truck className="w-3.5 h-3.5 text-green-700" />
+                        Self-Delivery & OTP
+                      </Link>
+                    )}
                     {canTrack && (
                       <Link
                         to={`/orders/${o.id}/track`}
@@ -150,11 +191,51 @@ export default function OrdersPanel({ title = 'Orders', onChanged }: { title?: s
                     {o.status === 'COMPLETED' && !iReviewed && user?.role !== 'ADMIN' && (
                       <button className="btn-secondary text-xs" onClick={() => setReviewing(reviewing === o.id ? null : o.id)}>Rate {other?.split(' ')[0]}</button>
                     )}
+                    {canReturn && (
+                      <button
+                        type="button"
+                        onClick={() => setReturningOrderId(returningOrderId === o.id ? null : o.id)}
+                        className="btn-secondary text-xs inline-flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Request Return
+                      </button>
+                    )}
                   </div>
                 )}
-                {msg?.id === o.id && <p className="text-xs text-red-600 mt-1">{msg.text}</p>}
+                {msg?.id === o.id && <p className="text-xs text-green-700 font-medium mt-1">{msg.text}</p>}
                 {reviewing === o.id && (
                   <ReviewForm orderId={o.id} counterparty={other || 'them'} onDone={() => { setReviewing(null); load(); }} />
+                )}
+                {returningOrderId === o.id && (
+                  <div className="mt-2 rounded-xl border border-gray-200 bg-[#F8F9F7] p-3 space-y-2">
+                    <label className="block text-xs font-medium text-gray-800">
+                      Reason for return / refund request
+                    </label>
+                    <input
+                      type="text"
+                      value={returnReason}
+                      onChange={(e) => setReturnReason(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg bg-white border border-gray-300 text-xs text-gray-900"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReturningOrderId(null)}
+                        className="btn-secondary text-xs py-1.5 px-3"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === o.id}
+                        onClick={() => handleSubmitReturn(o)}
+                        className="btn-primary text-xs py-1.5 px-3"
+                      >
+                        Submit Return Request
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {open === o.id && (

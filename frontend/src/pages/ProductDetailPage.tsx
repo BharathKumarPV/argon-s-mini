@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, ChevronRight, MapPin, User } from 'lucide-react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ChevronRight, MapPin, User, ShoppingCart, Plus, Minus } from 'lucide-react';
 import { marketplaceApi } from '../api/marketplace';
 import { apiError } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
+import { useCart } from '../context/CartContext';
 import PriceTransparency from '../components/Marketplace/PriceTransparency';
 import CheckoutPanel from '../components/Marketplace/CheckoutPanel';
 import LoadingSkeleton from '../components/UI/LoadingSkeleton';
@@ -15,13 +16,16 @@ import type { Product, PriceComparison, Rating } from '../types';
 
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { user, isAuthenticated } = useAuth();
+  const { addToCart, openCart } = useCart();
   const [product, setProduct] = useState<Product | null>(null);
   const [comparison, setComparison] = useState<PriceComparison | null>(null);
   const [rating, setRating] = useState<Rating | undefined>();
   const [isLoading, setIsLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [basketQty, setBasketQty] = useState(1);
 
   const loadProduct = useCallback(() => {
     if (!id) return;
@@ -76,6 +80,7 @@ export default function ProductDetailPage() {
   const cleanTitle = stripDemoTag(product.title);
   const cleanFarmerName = stripDemoTag(product.farmer?.name) || 'Direct farmer';
   const categoryLabel = formatCategory(product.commodity?.category);
+  const availableStock = product.quantityKg != null ? product.quantityKg : product.quantity;
   const stockLabel = product.quantityKg != null
     ? `${product.quantityKg.toLocaleString('en-IN')} kg`
     : `${product.quantity.toLocaleString('en-IN')} ${product.unit}`;
@@ -83,16 +88,16 @@ export default function ProductDetailPage() {
   return (
     <div className="page-container max-w-6xl">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-[#525252]">
-          <Link to="/marketplace" className="hover:text-[#171717] transition-colors">Marketplace</Link>
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-[#525252] min-w-0">
+          <Link to="/marketplace" className="hover:text-[#171717] transition-colors shrink-0">Marketplace</Link>
           {categoryLabel && (
             <>
-              <ChevronRight className="w-3.5 h-3.5 text-[#737373]" strokeWidth={1.5} />
-              <span>{categoryLabel}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-[#737373] shrink-0" strokeWidth={1.5} />
+              <span className="shrink-0">{categoryLabel}</span>
             </>
           )}
-          <ChevronRight className="w-3.5 h-3.5 text-[#737373]" strokeWidth={1.5} />
-          <span className="text-[#171717] font-medium truncate max-w-[240px]">{cleanTitle}</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[#737373] shrink-0" strokeWidth={1.5} />
+          <span className="text-[#171717] font-medium truncate max-w-[180px] sm:max-w-[240px]">{cleanTitle}</span>
         </nav>
 
         <Link to="/marketplace" className="btn-ghost text-xs px-3 py-1.5 inline-flex">
@@ -116,7 +121,7 @@ export default function ProductDetailPage() {
               </div>
             </div>
 
-            <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="bg-[#F8F9F7] border border-[#171717]/[0.06] rounded-lg p-2.5">
                 <p className="text-[11px] text-[#737373]">Category</p>
                 <p className="text-xs font-medium text-[#171717] mt-0.5 truncate">{categoryLabel || 'Produce'}</p>
@@ -158,7 +163,7 @@ export default function ProductDetailPage() {
           </div>
         </div>
 
-        {/* Right Column: Title, Price, Mandi Benchmark, Checkout */}
+        {/* Right Column: Title, Price, Mandi Benchmark, Multi-Farmer Cart & Direct Checkout */}
         <div className="lg:col-span-7 space-y-4">
           <div>
             <div className="flex flex-wrap gap-2 mb-2.5">
@@ -195,11 +200,63 @@ export default function ProductDetailPage() {
             </div>
 
             <div className="inline-flex items-center gap-2 text-sm text-[#171717]">
-              <span className="w-2 h-2 rounded-full bg-[#15803D]" />
+              <span className={`w-2 h-2 rounded-full ${availableStock > 0 ? 'bg-[#15803D]' : 'bg-red-500'}`} />
               <span className="font-medium tabular-nums">{stockLabel}</span>
               <span className="text-[#525252]">available</span>
             </div>
           </div>
+
+          {/* Add to Multi-Farmer Cart Bar */}
+          {!isOwnProduct && availableStock > 0 && (
+            <div className="bg-white border border-[#171717]/[0.08] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBasketQty((q) => Math.max(1, q - 1))}
+                  aria-label="Decrease cart quantity"
+                  className="w-10 h-10 rounded-xl border border-gray-200 flex items-center justify-center text-gray-700 hover:bg-gray-50"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="min-w-[64px] text-center text-sm font-semibold tabular-nums">
+                  {basketQty} {product.unit}
+                </span>
+                <button
+                  type="button"
+                  disabled={basketQty >= availableStock}
+                  onClick={() => setBasketQty((q) => Math.min(availableStock, q + 1))}
+                  aria-label="Increase cart quantity"
+                  className="w-10 h-10 rounded-xl border border-gray-200 flex items-center justify-center text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await addToCart(product, basketQty);
+                    openCart();
+                  }}
+                  className="btn-secondary text-xs py-2.5 px-4 inline-flex items-center gap-1.5"
+                >
+                  <ShoppingCart className="w-4 h-4 text-green-700" />
+                  <span>Add to Cart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await addToCart(product, basketQty);
+                    navigate('/checkout');
+                  }}
+                  className="btn-primary text-xs py-2.5 px-4"
+                >
+                  Buy via Cart Checkout
+                </button>
+              </div>
+            </div>
+          )}
 
           <PriceTransparency comparison={comparison} />
 

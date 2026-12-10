@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, Eye, EyeOff, Sprout, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Sprout } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import type { RegisterPayload } from '../api/auth';
 import { authApi } from '../api/auth';
@@ -225,7 +225,7 @@ export default function RegisterPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="reg-district" className="block text-sm font-medium text-[#171717] mb-1">
                 District *
@@ -317,16 +317,12 @@ export default function RegisterPage() {
           </button>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[#171717]/[0.06] flex flex-col items-center gap-2">
+        <div className="mt-5 pt-4 border-t border-[#171717]/[0.06] flex flex-col items-center">
           <p className="text-sm text-center text-[#525252]">
             Already have an account?{' '}
             <Link to="/login" className="text-[#15803D] font-medium hover:underline">
               Sign in
             </Link>
-          </p>
-          <p className="text-[11px] text-[#737373] inline-flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
-            Verified district routing · DPDP Act 2023 compliant
           </p>
         </div>
       </div>

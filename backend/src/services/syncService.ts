@@ -142,7 +142,9 @@ export async function syncMandiData(states?: string[]): Promise<{
             stateImported++;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            errors.push(`${state}/${record.Market}/${record.Commodity}: ${msg}`);
+            const marketName = record.Market || record.market || 'UnknownMarket';
+            const commodityName = record.Commodity || record.commodity || 'UnknownCommodity';
+            errors.push(`${state}/${marketName}/${commodityName}: ${msg}`);
           }
         }
         totalImported += stateImported;
@@ -202,17 +204,29 @@ export async function syncMandiData(states?: string[]): Promise<{
 }
 
 async function processRecord(record: DataGovRecord): Promise<void> {
-  const priceDate = dataGovProvider.parseDate(record.Arrival_Date);
-  const minPrice = dataGovProvider.parsePrice(record['Min_x0020_Price']);
-  const maxPrice = dataGovProvider.parsePrice(record['Max_x0020_Price']);
-  const modalPrice = dataGovProvider.parsePrice(record['Modal_x0020_Price']);
+  const arrivalDateRaw = record.Arrival_Date || record.arrival_date || new Date().toISOString();
+  const minRaw = record['Min_x0020_Price'] || record.Min_Price || record.min_price || '0';
+  const maxRaw = record['Max_x0020_Price'] || record.Max_Price || record.max_price || '0';
+  const modalRaw = record['Modal_x0020_Price'] || record.Modal_Price || record.modal_price || '0';
+  const marketRaw = record.Market || record.market || '';
+  const stateRaw = record.State || record.state || '';
+  const districtRaw = record.District || record.district || '';
+  const commodityRaw = record.Commodity || record.commodity || '';
+  const varietyRaw = record.Variety || record.variety || '';
+
+  if (!marketRaw || !stateRaw || !commodityRaw) return;
+
+  const priceDate = dataGovProvider.parseDate(arrivalDateRaw);
+  const minPrice = dataGovProvider.parsePrice(minRaw);
+  const maxPrice = dataGovProvider.parsePrice(maxRaw);
+  const modalPrice = dataGovProvider.parsePrice(modalRaw);
 
   // Skip invalid prices
   if (modalPrice <= 0) return;
 
-  const marketId = await upsertMarket(record.Market, record.State, record.District);
-  const commodityId = await upsertCommodity(record.Commodity);
-  const varietyId = await upsertVariety(commodityId, record.Variety);
+  const marketId = await upsertMarket(marketRaw, stateRaw, districtRaw);
+  const commodityId = await upsertCommodity(commodityRaw);
+  const varietyId = await upsertVariety(commodityId, varietyRaw);
 
   // Check for existing record (same market, commodity, variety, date)
   const existing = await prisma.marketPrice.findFirst({
