@@ -31,10 +31,26 @@ describe('Google Sign-In auth flow', () => {
   });
 
   it('returns 503 GOOGLE_AUTH_NOT_CONFIGURED when GOOGLE_CLIENT_ID is unset', async () => {
-    const app = createApp({ ...process.env, GOOGLE_CLIENT_ID: '' } as NodeJS.ProcessEnv);
+    const app = createApp({ ...process.env, GOOGLE_CLIENT_ID: '', VITE_GOOGLE_CLIENT_ID: '' } as NodeJS.ProcessEnv);
     const res = await request(app).post('/api/auth/google').send({ idToken: 'x'.repeat(30) });
     expect(res.status).toBe(503);
     expect(res.body.code).toBe('GOOGLE_AUTH_NOT_CONFIGURED');
+
+    const cfg = await request(app).get('/api/auth/google/config');
+    expect(cfg.status).toBe(200);
+    expect(cfg.body).toEqual({ enabled: false, googleClientId: null });
+  });
+
+  it('exposes public Google Client ID via GET /api/auth/google/config from GOOGLE_CLIENT_ID or VITE_GOOGLE_CLIENT_ID', async () => {
+    const app1 = createApp({ ...process.env, GOOGLE_CLIENT_ID: TEST_CLIENT_ID, VITE_GOOGLE_CLIENT_ID: '' } as NodeJS.ProcessEnv);
+    const cfg1 = await request(app1).get('/api/auth/google/config');
+    expect(cfg1.status).toBe(200);
+    expect(cfg1.body).toEqual({ enabled: true, googleClientId: TEST_CLIENT_ID });
+
+    const app2 = createApp({ ...process.env, GOOGLE_CLIENT_ID: '', VITE_GOOGLE_CLIENT_ID: TEST_CLIENT_ID } as NodeJS.ProcessEnv);
+    const cfg2 = await request(app2).get('/api/auth/google/config');
+    expect(cfg2.status).toBe(200);
+    expect(cfg2.body).toEqual({ enabled: true, googleClientId: TEST_CLIENT_ID });
   });
 
   it('rejects invalid Google ID token and unverified Google emails with 401', async () => {

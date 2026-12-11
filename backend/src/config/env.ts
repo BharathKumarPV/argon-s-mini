@@ -78,7 +78,7 @@ export function numEnv(name: string, fallback: number, env: NodeJS.ProcessEnv = 
 
 /** Optional Google OAuth 2.0 Web Client ID for verifying Google Sign-In ID tokens. */
 export function getGoogleClientId(env: NodeJS.ProcessEnv = process.env): string | null {
-  const value = env.GOOGLE_CLIENT_ID?.trim();
+  const value = (env.GOOGLE_CLIENT_ID?.trim() || env.VITE_GOOGLE_CLIENT_ID?.trim() || '');
   return value ? value : null;
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { authApi } from '../../api/auth';
 
 interface GoogleCredentialResponse {
   credential?: string;
@@ -114,13 +115,18 @@ export default function GoogleSignInButton({
   onError,
   onFallbackClick,
   disabled = false,
-  clientId = DEFAULT_CLIENT_ID,
+  clientId,
 }: GoogleSignInButtonProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onCredentialRef = useRef(onCredential);
   const onErrorRef = useRef(onError);
   const renderedWidthRef = useRef(0);
   const [scriptFailed, setScriptFailed] = useState(false);
+
+  const explicitClientId = clientId !== undefined ? clientId.trim() : DEFAULT_CLIENT_ID;
+  const [runtimeClientId, setRuntimeClientId] = useState('');
+  const [configChecked, setConfigChecked] = useState(clientId !== undefined || Boolean(DEFAULT_CLIENT_ID));
+  const effectiveClientId = explicitClientId || runtimeClientId;
 
   useEffect(() => {
     onCredentialRef.current = onCredential;
@@ -131,7 +137,31 @@ export default function GoogleSignInButton({
   }, [onError]);
 
   useEffect(() => {
-    if (!clientId) return;
+    if (clientId !== undefined || DEFAULT_CLIENT_ID || typeof authApi.googleConfig !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    authApi
+      .googleConfig()
+      .then(({ data }) => {
+        if (!cancelled && data?.googleClientId) {
+          setRuntimeClientId(data.googleClientId.trim());
+        }
+      })
+      .catch(() => {
+        // Ignore discovery errors; fallback stays cleanly disabled in production
+      })
+      .finally(() => {
+        if (!cancelled) setConfigChecked(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId]);
+
+  useEffect(() => {
+    if (!effectiveClientId) return;
     let cancelled = false;
     let observer: ResizeObserver | null = null;
 
@@ -166,7 +196,7 @@ export default function GoogleSignInButton({
         }
 
         gsi.initialize({
-          client_id: clientId,
+          client_id: effectiveClientId,
           callback: (resp) => {
             if (resp.credential) {
               onCredentialRef.current(resp.credential);
@@ -199,10 +229,10 @@ export default function GoogleSignInButton({
       cancelled = true;
       observer?.disconnect();
     };
-  }, [clientId]);
+  }, [effectiveClientId]);
 
-  if (!clientId || scriptFailed) {
-    const isInteractive = Boolean(onFallbackClick) && !scriptFailed;
+  if (!effectiveClientId || scriptFailed) {
+    const isInteractive = Boolean(onFallbackClick) && !scriptFailed && configChecked;
     const isButtonDisabled = isInteractive ? disabled : true;
     return (
       <div>
@@ -221,11 +251,15 @@ export default function GoogleSignInButton({
           <GoogleMark />
           <span>Continue with Google</span>
         </button>
-        {scriptFailed && (
+        {scriptFailed ? (
           <p className="mt-2 text-xs text-[#737373] text-center">
             Google Sign-In unavailable offline. Use email sign-in below.
           </p>
-        )}
+        ) : !isInteractive && configChecked && clientId === undefined ? (
+          <p className="mt-2 text-xs text-[#737373] text-center">
+            Google Sign-In is not configured on this server. Sign in with email below.
+          </p>
+        ) : null}
       </div>
     );
   }

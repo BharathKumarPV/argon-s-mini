@@ -300,14 +300,18 @@ export default function LoginPage() {
             <GoogleSignInButton
               onCredential={handleGoogleCredential}
               onError={setError}
-              onFallbackClick={() => {
-                setError('');
-                setShowGoogleChooser((prev) => !prev);
-              }}
+              onFallbackClick={
+                import.meta.env.PROD
+                  ? undefined
+                  : () => {
+                      setError('');
+                      setShowGoogleChooser((prev) => !prev);
+                    }
+              }
               disabled={isLoading}
             />
 
-            {showGoogleChooser && (
+            {!import.meta.env.PROD && showGoogleChooser && (
               <div
                 data-testid="google-account-chooser"
                 className="mt-3 rounded-xl border border-[#171717]/[0.12] bg-[#F8F9F7] p-3.5 space-y-2.5"

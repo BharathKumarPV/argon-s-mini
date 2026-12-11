@@ -48,6 +48,9 @@ export const authApi = {
   login: (email: string, password: string) =>
     apiClient.post<LoginResponse>('/auth/login', { email, password }),
 
+  googleConfig: () =>
+    apiClient.get<{ enabled: boolean; googleClientId: string | null }>('/auth/google/config'),
+
   googleSignIn: (idToken: string) =>
     apiClient.post<GoogleSignInResponse>('/auth/google', { idToken }),
 

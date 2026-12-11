@@ -371,6 +371,15 @@ export function createAuthRouter(env?: NodeJS.ProcessEnv): Router {
     }
   });
 
+  // Public OAuth Web Client ID discovery (never a secret) so Vercel runtime env changes work without Vite rebuild
+  router.get('/google/config', (_req: Request, res: Response): void => {
+    const clientId = getGoogleClientId(activeEnv());
+    res.json({
+      enabled: Boolean(clientId),
+      googleClientId: clientId,
+    });
+  });
+
   router.post('/google', async (req: Request, res: Response): Promise<void> => {
     const parsed = GoogleAuthSchema.safeParse(req.body);
     if (!parsed.success) {
