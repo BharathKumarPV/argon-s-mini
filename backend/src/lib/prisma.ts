@@ -1,15 +1,21 @@
-import os from 'os';
-import path from 'path';
 import { PrismaClient } from '@prisma/client';
+import { isDatabaseUnavailableError, normalizeDatabaseUrl } from './dbConfig';
+
+export { isDatabaseUnavailableError, normalizeDatabaseUrl };
 
 declare global {
   // eslint-disable-next-line no-var
   var __prisma: PrismaClient | undefined;
 }
 
-if (!process.env.DATABASE_URL) {
-  const defaultTmpDb = path.join(os.tmpdir(), 'kisanconnect-dev.db').replace(/\\/g, '/');
-  process.env.DATABASE_URL = `file:${defaultTmpDb}`;
+const normalizedUrl = normalizeDatabaseUrl(process.env.DATABASE_URL);
+process.env.DATABASE_URL = normalizedUrl;
+
+if (
+  (normalizedUrl.startsWith('postgres://') || normalizedUrl.startsWith('postgresql://')) &&
+  !(process.env.DIRECT_URL ?? '').trim()
+) {
+  process.env.DIRECT_URL = normalizedUrl;
 }
 
 export const prisma =
@@ -18,6 +24,5 @@ export const prisma =
     log: process.env.PRISMA_VERBOSE_LOGS === 'true' ? ['error', 'warn'] : [],
   });
 
-if (process.env.NODE_ENV !== 'production') {
-  global.__prisma = prisma;
-}
+// Cache PrismaClient across both dev HMR and warm Vercel/Lambda serverless invocations
+global.__prisma = prisma;

@@ -34,6 +34,7 @@ import mediaRouter from './routes/media';
 import { dataGovProvider } from './services/dataGovProvider';
 import { processPaymentWebhook } from './services/paymentService';
 import { prisma } from './lib/prisma';
+import { isDatabaseUnavailableError } from './lib/dbConfig';
 import { getJwtSecret, numEnv, resolveCorsOrigins } from './config/env';
 
 export async function checkHealth() {
@@ -217,9 +218,25 @@ export function createApp(env?: NodeJS.ProcessEnv) {
     const distDir = path.resolve(__dirname, '..', '..', ['frontend', 'dist'].join(path.sep));
     const indexHtml = path.join(distDir, 'index.html');
     if (fs.existsSync(indexHtml)) {
-      app.use(express.static(distDir));
+      app.use(
+        '/assets',
+        express.static(path.join(distDir, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+        })
+      );
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('index.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        })
+      );
       app.get('*', (req, res, next) => {
         if (req.path === '/api' || req.path.startsWith('/api/')) return next();
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexHtml);
       });
     }
@@ -232,6 +249,14 @@ export function createApp(env?: NodeJS.ProcessEnv) {
   app.use((err: Error & { status?: number; code?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err.status && err.status >= 400 && err.status < 500) {
       res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (isDatabaseUnavailableError(err)) {
+      console.error('[DB Unavailable]', err.code ?? err.name, err.message);
+      res.status(503).json({
+        error: 'Database is temporarily unavailable. Please try again in a moment.',
+        code: 'DB_UNAVAILABLE',
+      });
       return;
     }
     console.error('[Error]', err.message);

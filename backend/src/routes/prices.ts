@@ -2,12 +2,13 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { parseOptionalDate, parsePagination } from '../lib/query';
 import { dataGovProvider } from '../services/dataGovProvider';
+import { ensureFreshLivePrices } from '../services/syncService';
 
 const router = Router();
 
 // GET /api/prices/latest - latest prices with filters
 router.get('/latest', async (req: Request, res: Response): Promise<void> => {
-  const { commodity, state, district, market, page = '1', limit = '30' } = req.query;
+  const { commodity, state, district, market, refresh, page = '1', limit = '30' } = req.query;
 
   const { page: pageNum, limit: limitNum, skip } = parsePagination(page, limit, 30, 100);
 
@@ -30,12 +31,42 @@ router.get('/latest', async (req: Request, res: Response): Promise<void> => {
     };
   }
 
-  // Get latest date available
-  const latestRecord = await prisma.marketPrice.findFirst({
-    where,
-    orderBy: { priceDate: 'desc' },
-    select: { priceDate: true },
+  // Check current latest date & sync status; if configured and empty/stale, pull live AGMARKNET prices on-demand
+  let [latestRecord, latestSync] = await Promise.all([
+    prisma.marketPrice.findFirst({
+      where,
+      orderBy: { priceDate: 'desc' },
+      select: { priceDate: true },
+    }),
+    prisma.dataSource.findUnique({
+      where: { name: 'data.gov.in-agmarknet' },
+      select: { lastSyncAt: true, status: true },
+    }),
+  ]);
+
+  const liveSync = await ensureFreshLivePrices({
+    state: state ? String(state) : undefined,
+    district: district ? String(district) : undefined,
+    market: market ? String(market) : undefined,
+    commodity: commodity ? String(commodity) : undefined,
+    hasExistingRows: Boolean(latestRecord),
+    lastSyncAt: latestSync?.lastSyncAt ?? null,
+    force: String(refresh ?? '').toLowerCase() === 'true',
   });
+
+  if (liveSync.imported > 0) {
+    [latestRecord, latestSync] = await Promise.all([
+      prisma.marketPrice.findFirst({
+        where,
+        orderBy: { priceDate: 'desc' },
+        select: { priceDate: true },
+      }),
+      prisma.dataSource.findUnique({
+        where: { name: 'data.gov.in-agmarknet' },
+        select: { lastSyncAt: true, status: true },
+      }),
+    ]);
+  }
 
   if (latestRecord) {
     // Filter to within 7 days of latest to show "latest" data
@@ -59,10 +90,12 @@ router.get('/latest', async (req: Request, res: Response): Promise<void> => {
     prisma.marketPrice.count({ where }),
   ]);
 
-  const latestSync = await prisma.dataSource.findUnique({
-    where: { name: 'data.gov.in-agmarknet' },
-    select: { lastSyncAt: true, status: true },
-  });
+  const apiConfigured = dataGovProvider.isConfigured();
+  const note = !apiConfigured
+    ? 'API key not configured — showing cached data.'
+    : liveSync.error && total === 0
+      ? 'Live AGMARKNET fetch is temporarily unavailable — please try again shortly.'
+      : null;
 
   res.json({
     data: prices,
@@ -71,10 +104,8 @@ router.get('/latest', async (req: Request, res: Response): Promise<void> => {
       source: 'AGMARKNET via data.gov.in',
       sourceUrl: 'https://data.gov.in/resource/current-daily-price-various-commodities-various-markets-mandi',
       lastSynchronized: latestSync?.lastSyncAt ?? null,
-      apiConfigured: dataGovProvider.isConfigured(),
-      note: dataGovProvider.isConfigured()
-        ? null
-        : 'API key not configured — showing cached data.',
+      apiConfigured,
+      note,
     },
   });
 });

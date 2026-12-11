@@ -24,7 +24,7 @@ function ensureRuntimeJwtSecret(): void {
 ensureRuntimeJwtSecret();
 
 import { createApp } from './app';
-import { syncMandiData } from './services/syncService';
+import { ensureFreshLivePrices, syncMandiData } from './services/syncService';
 import { checkAndTriggerAlerts } from './services/priceAlertService';
 import { dataGovProvider } from './services/dataGovProvider';
 import { lockDueBatches } from './services/batching';
@@ -148,6 +148,15 @@ async function main() {
           syncMandiData().catch((err) => console.error('[Cron] Sync failed:', err));
         });
         console.log(`[Cron] Mandi sync scheduled every ${SYNC_INTERVAL_HOURS} hours`);
+        void prisma.marketPrice
+          .count()
+          .then((count) => {
+            if (count === 0) {
+              return ensureFreshLivePrices({ hasExistingRows: false });
+            }
+            return undefined;
+          })
+          .catch(() => {});
       }
     } else {
       console.log('[Cron] Scheduled jobs disabled (ENABLE_CRON=false)');

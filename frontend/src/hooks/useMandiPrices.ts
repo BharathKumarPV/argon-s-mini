@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { pricesApi } from '../api/prices';
+import { apiError } from '../api/client';
 import type { MarketPrice, DataFreshnessMeta } from '../types';
 
 interface UseMandiPricesOptions {
@@ -46,7 +47,7 @@ export function useMandiPrices(options: UseMandiPricesOptions = {}) {
         });
       }
     } catch (err) {
-      setError('Failed to load mandi prices. Please try again.');
+      setError(apiError(err, 'Failed to load mandi prices. Please try again.').message);
       console.error(err);
     } finally {
       setIsLoading(false);

@@ -44,6 +44,7 @@ export interface FetchOptions {
   variety?: string;
   limit?: number;
   offset?: number;
+  timeoutMs?: number;
 }
 
 export class DataGovProvider {
@@ -62,12 +63,7 @@ export class DataGovProvider {
     return this.resolveKey() !== null;
   }
 
-  async fetchPrices(options: FetchOptions = {}): Promise<DataGovResponse> {
-    const key = this.resolveKey();
-    if (!key) {
-      throw new Error('DATA_GOV_API_KEY is not configured');
-    }
-
+  private buildParams(key: string, options: FetchOptions, lowercaseFilters: boolean): Record<string, string | number> {
     const params: Record<string, string | number> = {
       'api-key': key,
       format: 'json',
@@ -75,18 +71,44 @@ export class DataGovProvider {
       offset: options.offset ?? 0,
     };
 
-    if (options.state) params['filters[State]'] = options.state;
-    if (options.district) params['filters[District]'] = options.district;
-    if (options.market) params['filters[Market]'] = options.market;
-    if (options.commodity) params['filters[Commodity]'] = options.commodity;
-    if (options.variety) params['filters[Variety]'] = options.variety;
+    const k = (upper: string, lower: string) => (lowercaseFilters ? `filters[${lower}]` : `filters[${upper}]`);
+    if (options.state) params[k('State', 'state')] = options.state;
+    if (options.district) params[k('District', 'district')] = options.district;
+    if (options.market) params[k('Market', 'market')] = options.market;
+    if (options.commodity) params[k('Commodity', 'commodity')] = options.commodity;
+    if (options.variety) params[k('Variety', 'variety')] = options.variety;
+
+    return params;
+  }
+
+  async fetchPrices(options: FetchOptions = {}): Promise<DataGovResponse> {
+    const key = this.resolveKey();
+    if (!key) {
+      throw new Error('DATA_GOV_API_KEY is not configured');
+    }
+
+    const timeout = options.timeoutMs ?? 30000;
+    const hasFilters = Boolean(
+      options.state || options.district || options.market || options.commodity || options.variety
+    );
 
     const response = await axios.get<DataGovResponse>(DATA_GOV_BASE_URL, {
-      params,
-      timeout: 30000,
+      params: this.buildParams(key, options, true),
+      timeout,
     });
 
-    return response.data;
+    const data = response.data;
+    if (hasFilters && Array.isArray(data?.records) && data.records.length === 0) {
+      const fallback = await axios.get<DataGovResponse>(DATA_GOV_BASE_URL, {
+        params: this.buildParams(key, options, false),
+        timeout,
+      });
+      if (Array.isArray(fallback.data?.records) && fallback.data.records.length > 0) {
+        return fallback.data;
+      }
+    }
+
+    return data;
   }
 
   async fetchAllPagesForState(state: string): Promise<DataGovRecord[]> {
